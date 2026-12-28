@@ -118,3 +118,9 @@ build/cpp-checked/replay my.rules --ticks history.csv    # recorded ticks; feed.
 - The interpreter runs in the same engine as the native versions, so the comparison only covers the rules. The engine is covered by the separate check of each order.
 - `TRADERULES_KEEP_CODE=FILE` makes the checked build write the generated C++ to a file. `/dev/stdout` prints it.
 - The memory check for vectors shared with ANTLR's library is off, as that library is not built with it.
+
+## License
+
+Copyright 2026 Fredrik Dahlberg. Licensed under the [Apache License, Version 2.0](LICENSE); see also [NOTICE](NOTICE).
+
+ANTLR, JMH and wasmtime have their own licenses. They are downloaded for building and are not part of this repository.
