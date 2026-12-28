@@ -40,7 +40,7 @@ jobs:
 
       - name: Find the C++ libraries from an earlier run
         id: libraries
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/libraries
           key: libraries-${{ runner.os }}-${{ runner.arch }}-antlr-${{ env.ANTLR_VERSION }}-wasmtime-${{ env.WASMTIME_VERSION }}
@@ -58,6 +58,14 @@ jobs:
           test "$(git -C antlr4 rev-parse HEAD)" = "$ANTLR_COMMIT"
           cmake -S antlr4/runtime/Cpp -B antlr4-build -DCMAKE_BUILD_TYPE=Release -DANTLR_BUILD_CPP_TESTS=OFF -DANTLR4_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$HOME/libraries"
           cmake --build antlr4-build -j "$(nproc)" --target install
+
+      # Saved at once, so that a failing test does not make the next run build them again.
+      - name: Keep the C++ libraries for later runs
+        if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/libraries
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
 
       - name: Build the C++ code
         run: |

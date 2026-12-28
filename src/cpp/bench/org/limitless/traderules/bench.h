@@ -15,7 +15,15 @@
 namespace org::limitless::traderules::benchmark {
 
 /// The same clock as Java's System.nanoTime on macOS.
-inline int64_t now() { return int64_t(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)); }
+inline int64_t now() {
+#ifdef __APPLE__
+    return int64_t(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+#else
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return int64_t(t.tv_sec) * 1'000'000'000 + t.tv_nsec;
+#endif
+}
 
 struct Sink {
     int64_t orders = 0;
