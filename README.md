@@ -45,6 +45,8 @@ gradle jmh -Pargs="Scale -p version=COMPILED -wi 8 -w 2500ms"   # needs a long w
 
 JMH writes `build/jmh.json`. Its `sample` rows give the percentiles. Do not run anything else heavy meanwhile.
 
+GitHub runs all Java and C++ tests and the checked replays on Linux after every push (`.github/workflows/tests.yml`), but not the benchmarks. The workflow also shows how to build the C++ version on Linux, where CMake needs `-DANTLR_JAR=` with the path of the ANTLR tool.
+
 ## Reading the results
 
 - Ticks are made by the test and are ready in memory. Decoding, network and queueing are not included.

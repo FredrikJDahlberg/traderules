@@ -14,7 +14,7 @@
 /// With size MIXED or MIXED_REVERSED, data is the folder with the files that the Java tests wrote.
 namespace org::limitless::traderules::benchmark {
 
-/// The same clock as Java's System.nanoTime on macOS.
+/// The same clock as Java's System.nanoTime.
 inline int64_t now() {
 #ifdef __APPLE__
     return int64_t(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
