@@ -8,7 +8,9 @@ endif()
 
 # brew install antlr antlr4-cpp-runtime, and wasmtime for the versions in WebAssembly
 find_package(antlr4-runtime REQUIRED)
-file(GLOB ANTLR_JAR /opt/homebrew/opt/antlr/antlr-*-complete.jar /usr/local/opt/antlr/antlr-*-complete.jar)
+if(NOT ANTLR_JAR)  # or -DANTLR_JAR=..., of the same version as the runtime
+  file(GLOB ANTLR_JAR /opt/homebrew/opt/antlr/antlr-*-complete.jar /usr/local/opt/antlr/antlr-*-complete.jar)
+endif()
 
 # The folders follow the namespace, and headers are included by their full path.
 set(NAMESPACE org/limitless/traderules)

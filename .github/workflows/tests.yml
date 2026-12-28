@@ -1,0 +1,73 @@
+name: Tests
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANTLR_VERSION: 4.13.2
+  ANTLR_COMMIT: cc82115a4e7f53d71d9d905caa2c2dfa4da58899
+  ANTLR_JAR_SHA256: eae2dfa119a64327444672aff63e9ec35a20180dc5b8090b7a6ab85125df4d76
+  WASMTIME_VERSION: 52.0.1
+  WASMTIME_SHA256: a700878350b2bd6ac51396504acb7c5ef89817dd8e72f9e8a7be5888396c65e2
+  CXX: clang++
+  CC: clang
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 9.2.1
+
+      # Also writes the files that the C++ tests need, so it comes first.
+      - name: Java tests
+        run: gradle --console=plain check jmhClasses
+
+      - name: Find the C++ libraries from an earlier run
+        id: libraries
+        uses: actions/cache@v6
+        with:
+          path: ~/libraries
+          key: libraries-${{ runner.os }}-${{ runner.arch }}-antlr-${{ env.ANTLR_VERSION }}-wasmtime-${{ env.WASMTIME_VERSION }}
+      - name: Build the ANTLR runtime and fetch wasmtime
+        if: steps.libraries.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir -p ~/libraries
+          curl -sSfLo ~/libraries/antlr.jar "https://repo1.maven.org/maven2/org/antlr/antlr4/$ANTLR_VERSION/antlr4-$ANTLR_VERSION-complete.jar"
+          echo "$ANTLR_JAR_SHA256  $HOME/libraries/antlr.jar" | sha256sum -c
+          curl -sSfLo wasmtime.tar.xz "https://github.com/bytecodealliance/wasmtime/releases/download/v$WASMTIME_VERSION/wasmtime-v$WASMTIME_VERSION-x86_64-linux-c-api.tar.xz"
+          echo "$WASMTIME_SHA256  wasmtime.tar.xz" | sha256sum -c
+          tar xJf wasmtime.tar.xz --strip-components=1 -C ~/libraries
+          git clone -q --depth 1 --branch "$ANTLR_VERSION" https://github.com/antlr/antlr4 antlr4
+          test "$(git -C antlr4 rev-parse HEAD)" = "$ANTLR_COMMIT"
+          cmake -S antlr4/runtime/Cpp -B antlr4-build -DCMAKE_BUILD_TYPE=Release -DANTLR_BUILD_CPP_TESTS=OFF -DANTLR4_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$HOME/libraries"
+          cmake --build antlr4-build -j "$(nproc)" --target install
+
+      - name: Build the C++ code
+        run: |
+          options=(-S src/cpp -DCMAKE_PREFIX_PATH="$HOME/libraries" -DANTLR_JAR="$HOME/libraries/antlr.jar" -DWASM=ON)
+          cmake "${options[@]}" -B build/cpp
+          cmake --build build/cpp -j "$(nproc)"
+          cmake "${options[@]}" -B build/cpp-checked -DCHECKED=ON
+          cmake --build build/cpp-checked --target replay -j "$(nproc)"
+      - name: C++ tests
+        run: ctest --test-dir build/cpp -j "$(nproc)" --output-on-failure
+      # Stops at memory faults and undefined behaviour, also in the generated code.
+      - name: Checked replay of simulated trading days
+        run: ctest --test-dir build/cpp-checked -R replay -j "$(nproc)" --output-on-failure
