@@ -36,8 +36,8 @@ inline std::string text(const std::string& size, int rule, int instrument) {
         when += b;
         if (size != "SMALL") when += " and spread <= 0.10 SEK and position < 5000 shares and today.volume > 100000 shares";
     }
-    return "rule \"r" + std::to_string(rule) + "\" { instruments: S" + std::to_string(instrument) +
-           "@XSTO; window: 09:00 .. 17:25, Europe/Stockholm; when: " + when +
+    return "rule \"r" + std::to_string(rule) + "\" { market: XSTO; instruments: S" + std::to_string(instrument) +
+           "; window: 09:00 .. 17:25; when: " + when +
            "); then: buy { quantity: 500 shares, limit: last price }; daily: 1000, 1 minutes apart; }\n";
 }
 

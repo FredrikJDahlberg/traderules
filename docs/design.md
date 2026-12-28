@@ -24,8 +24,9 @@ Exchange matching is left out because its rules seldom change. No public example
 
 ```text
 rule "buy the dip" {
-    instruments: ERICB@XSTO, VOLVB@XSTO;
-    window:      09:00 .. 17:25, Europe/Stockholm;
+    market:      XSTO;
+    instruments: ERICB, VOLVB;
+    window:      09:00 .. 17:25;
     when:        last price < 0.5 % below today.vwap;
     then:        buy { quantity: 500 shares, limit: last price };
     daily:       1;
@@ -41,6 +42,8 @@ A setting is written `name: value;`, braces group what belongs together, commas 
 - **Safe defaults:** missing data never sends an order or lets one through a check.
 - **Little nesting:** deeper logic becomes a named definition written by a quant or developer.
 
+A rule is for one market, named by its [market identifier code](https://www.iso20022.org/market-identifier-codes), such as `XSTO` for Stockholm. The window is in that market's local time. To trade on two markets, write a rule for each.
+
 A comparison uses current values only. If the price is already below the level when the window opens, the rule acts at once. A rule where the crossing itself is the signal needs a definition written by a quant.
 
 `daily` counts the orders sent, separately for each instrument, and the count survives a restart. Every trader rule needs it, because its condition can stay true for many ticks. A count above 1 also needs a spacing, for example `daily: 3, 10 minutes apart;`. Order and surveillance rules do not have this setting: they run once per event.
@@ -52,7 +55,7 @@ This is a proposed starting set, kept small so that a trader can learn all of it
 | Group | Keywords | Used for |
 | --- | --- | --- |
 | Rule kind | `rule` | What the block defines |
-| Trader settings | `instruments`, `window`, `when`, `then`, `daily` | The sections of a trader rule |
+| Trader settings | `market`, `instruments`, `window`, `when`, `then`, `daily` | The sections of a trader rule |
 | Comparisons | `<`, `<=`, `>`, `>=`, `=`, `in` | True as long as the condition holds; `in 99 .. 101` tests a range |
 | Offsets | `above`, `below` | A level relative to another value, such as `0.5 % below today.vwap` |
 | Logic | `and`, `or`, `not` | Combining conditions |
@@ -69,7 +72,7 @@ This is a proposed starting set, kept small so that a trader can learn all of it
 Instruments, assets, currencies, venues and accounts are not keywords. The rule editor checks every name against the system’s basic data at compile time, so a rule with a name that does not resolve cannot be saved for use. The names are checked again when the rule is loaded, because the data may have changed since.
 
 - **Resolved to identifiers:** the plugin component translates each name into the integer ID that is used to look up the tradable item. It does this once, when the rule is loaded, so no names are handled per tick. The rule keeps the names the trader wrote, and the log records which ID each became.
-- **No guessing:** an unknown or ambiguous name is an error. A share listed on several venues needs the venue, for example `ERICB@XSTO`.
+- **No guessing:** an unknown or ambiguous name is an error. An instrument's name is looked up on the rule's market, so a share listed on several venues is not ambiguous.
 - **Help while writing:** the editor suggests names and shows the full description, venue and currency of each.
 - **Units are checked:** a price has the instrument’s currency, and comparing amounts in different currencies needs an explicit conversion.
 - **Changes over time:** a rename, corporate action or delisting flags the rules that use the name. Replay looks names up as they were on that day.
@@ -261,7 +264,7 @@ ruleFile    : tradeRule+ EOF ;
 
 tradeRule   : 'rule' STRING '{'
                   'instruments' ':' INSTRUMENT (',' INSTRUMENT)* ';'
-                  'window' ':' TIME '..' TIME ',' ZONE ';'
+                  'window' ':' TIME '..' TIME (',' ZONE)? ';'
                   'when' ':' condition ';'
                   'then' ':' action ';'
                   'daily' ':' INT (',' INT 'minutes' 'apart')? ';'

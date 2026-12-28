@@ -5,6 +5,7 @@
 
 #include "TradeRulesPerfLexer.h"
 #include "TradeRulesPerfParser.h"
+#include "org/limitless/traderules/markets.h"
 
 namespace org::limitless::traderules {
 namespace {
@@ -112,9 +113,15 @@ struct Reader {
         Rule r;
         std::string name = c->STRING()->getText();
         r.name = name.substr(1, name.size() - 2);
-        for (auto* i : c->INSTRUMENT()) {
-            auto found = instruments.find(i->getText());
-            if (found == instruments.end()) fail(i->getSymbol(), "unknown instrument " + i->getText());
+        auto words = c->name();
+        std::string market = words[0]->getText();
+        auto zone = MARKET_ZONES.find(market);
+        if (zone == MARKET_ZONES.end()) fail(words[0]->start, "unknown market " + market);
+        r.zone = zone->second;
+        if (!std::filesystem::is_regular_file("/usr/share/zoneinfo/" + r.zone)) fail(words[0]->start, "unknown time zone " + r.zone);
+        for (size_t i = 1; i < words.size(); i++) {
+            auto found = instruments.find(words[i]->getText() + "@" + market);
+            if (found == instruments.end()) fail(words[i]->start, "unknown instrument " + words[i]->getText() + " on " + market);
             r.instruments.push_back(found->second);
         }
         if (std::set<int>(r.instruments.begin(), r.instruments.end()).size() != r.instruments.size())
@@ -122,8 +129,6 @@ struct Reader {
         r.fromMinute = minute(c->TIME(0)->getSymbol());
         r.toMinute = minute(c->TIME(1)->getSymbol());
         if (r.fromMinute >= r.toMinute) fail(c->TIME(1)->getSymbol(), "the window must end after it starts");
-        r.zone = c->ZONE()->getText();
-        if (!std::filesystem::is_regular_file("/usr/share/zoneinfo/" + r.zone)) fail(c->ZONE()->getSymbol(), "unknown time zone " + r.zone);
         r.daily = integer(c->INT(0)->getSymbol());
         int64_t minutes = c->INT().size() > 1 ? integer(c->INT(1)->getSymbol()) : 0;
         if (r.daily < 1) fail(c->INT(0)->getSymbol(), "daily must be at least 1");

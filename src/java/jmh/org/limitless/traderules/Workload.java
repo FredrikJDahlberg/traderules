@@ -37,7 +37,7 @@ public final class Workload {
     public static String text(Size size, int rule, int instrument) {
         String when = java.util.Arrays.stream(offsets(size, rule)).mapToObj(o -> condition(size, o))
                 .collect(Collectors.joining(") or (", "(", ")"));
-        return "rule \"r" + rule + "\" { instruments: S" + instrument + "@XSTO; window: 09:00 .. 17:25, Europe/Stockholm; when: "
+        return "rule \"r" + rule + "\" { market: XSTO; instruments: S" + instrument + "; window: 09:00 .. 17:25; when: "
                 + when + "; then: buy { quantity: 500 shares, limit: last price }; daily: 1000, 1 minutes apart; }\n";
     }
 
@@ -127,8 +127,8 @@ public final class Workload {
             if (reversed) parts = parts.reversed();
             String when = shape == 5 ? "not (" + String.join(" or ", parts) + ")" : String.join(" and ", parts);
             boolean sell = shape == 1 || shape == 2;
-            b.append("rule \"m").append(i).append("\" { instruments: S").append(i % instruments)
-                    .append("@XSTO; window: 09:00 .. 17:25, Europe/Stockholm; when: ").append(when).append("; then: ")
+            b.append("rule \"m").append(i).append("\" { market: XSTO; instruments: S").append(i % instruments)
+                    .append("; window: 09:00 .. 17:25; when: ").append(when).append("; then: ")
                     .append(sell ? "sell { quantity: 500 shares, limit: bid }" : "buy { quantity: 500 shares, limit: ask }")
                     .append("; daily: 1000, 1 minutes apart; }\n");
         }

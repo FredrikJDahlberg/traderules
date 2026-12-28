@@ -38,7 +38,7 @@ public final class RulesTest {
     }
 
     private static String rule(String when, String limit, String daily) {
-        return "rule \"r\" { instruments: S0@XSTO; window: 09:00 .. 17:25, Europe/Stockholm; when: " + when
+        return "rule \"r\" { market: XSTO; instruments: S0; window: 09:00 .. 17:25; when: " + when
             + "; then: " + limit + "; daily: " + daily + "; }\n";
     }
 
@@ -107,7 +107,11 @@ public final class RulesTest {
         rejects(rule("bid < 5 SEK", BUY, "1").replace("S0", "S9"), "unknown instrument");
         rejects(rule("bid < 5 SEK", BUY, "1").replace("17:25", "25:99"), "not a time");
         rejects(rule("bid < 5 SEK", BUY, "1").replace("17:25", "08:00"), "must end after");
-        rejects(rule("bid < 5 SEK", BUY, "1").replace("Stockholm", "Nowhere"), "time zone");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("XSTO", "NONE"), "unknown market NONE");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("XSTO", "XLON"), "unknown instrument S0 on XLON");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("market: XSTO; ", ""), "'market'");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("S0;", "S0@XSTO;"), "token recognition");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("17:25;", "17:25, Europe/Stockholm;"), "token recognition");
         rejects(rule("last price crosses below today.vwap", BUY, "1"), "token recognition");
     }
 
@@ -136,6 +140,45 @@ public final class RulesTest {
                         lines.add(zone + " " + year + " " + day.getMonthValue() + " " + day.getDayOfMonth() + " " + minute + " "
                                 + Engine.nanos(day.atTime(minute / 60, minute % 60).atZone(ZoneId.of(zone))));
         Files.write(Path.of(GOLDEN, "zones.txt"), lines);
+    }
+
+    /** The window is in the time of the rule's market. An instrument can look like a currency or a number. */
+    private static void markets() throws IOException {
+        for (String zone : Markets.ZONES.values()) ZoneId.of(zone);
+        String text = "";
+        for (String i : List.of("XSTO; instruments: SEB", "XLON; instruments: 700", "XNYS; instruments: 1C"))
+            text += "rule \"r\" { market: " + i + "; window: 09:00 .. 17:25; when: bid > 1 SEK; "
+                + "then: buy { quantity: 1 shares, limit: bid }; daily: 1000, 5 minutes apart; }\n";
+        var names = Map.of("SEB@XSTO", 0, "700@XLON", 1, "1C@XNYS", 2);
+        var rules = new RuleReader(names, "SEK").read(text);
+        List<String> first = null;
+        for (var version : List.of(Version.INTERPRETED, Version.COMPILED, Version.COMPILED_SHARED, Version.BATCHED)) {
+            var orders = new ArrayList<String>();
+            long[] now = {0};
+            var opens = new TreeMap<String, Long>();
+            var engine = Workload.runner(version, null, rules, 3, (r, i, b, q, l) -> {
+                orders.add(r + " " + i + " " + b + " " + q + " " + l);
+                opens.putIfAbsent(r + " " + i, now[0]);
+            });
+            var day = LocalDate.of(2026, 3, 27);  // in New York, but not in Europe, it is already summer time
+            engine.startDay(day);
+            long midnight = Engine.nanos(day.atStartOfDay(ZoneId.of("UTC")));
+            for (int minute = 0; minute < 24 * 60; minute += 5)
+                for (int i = 0; i < 3; i++) {
+                    var t = tick();
+                    t.instrument = i;
+                    t.bid = 995_000;
+                    now[0] = minute;
+                    engine.onTick(midnight + minute * 60_000_000_000L, t);
+                }
+            check(opens.equals(Map.of("0 0", 480L, "1 1", 540L, "2 2", 780L)), version + ": the markets open at " + opens);
+            if (first == null) first = orders;
+            check(orders.equals(first) && orders.size() == 3 * 101, version + ": " + orders.size() + " orders on the markets");
+        }
+        if (GOLDEN == null) return;
+        Files.writeString(Path.of(GOLDEN, "markets.rules"), text);
+        Files.write(Path.of(GOLDEN, "markets.orders"), first);
+        Files.write(Path.of(GOLDEN, "markets.txt"), Markets.ZONES.entrySet().stream().map(e -> e.getKey() + " " + e.getValue()).toList());
     }
 
     private static void rounding() {
@@ -376,7 +419,7 @@ public final class RulesTest {
             var own = new ArrayList<String>();
             for (int s = 0; s < shapes; s++) {
                 String shape = rule(condition(random, 2), (random.nextBoolean() ? "buy" : "sell") + " { quantity: 1 shares, limit: " + level(random, true) + " }", "1")
-                    .replace("S0@", "S" + i + "@");
+                    .replace("S0;", "S" + i + ";");
                 long same = random.nextLong();  // a bit for each number, whether all copies keep it
                 for (int c = 0; c < copies; c++) {
                     int[] k = {0};
@@ -651,6 +694,7 @@ public final class RulesTest {
         errors();
         nesting();
         zones();
+        markets();
         rounding();
         counting();
         workload();

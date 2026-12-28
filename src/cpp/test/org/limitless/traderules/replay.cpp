@@ -18,7 +18,7 @@ static const char* const USAGE = R"(usage: replay <rules file> [options]
   --seed N           for the simulated days (1)
   --days N           simulated days (4); the clocks change on the third
   --per-day N        simulated ticks a day (20000)
-  --instruments N    simulated instruments, S0@XSTO and on (100)
+  --instruments N    simulated instruments on market XSTO, S0 and on (100)
   --price N          their first price, in 1/10,000 of the currency unit (1000000)
   --write FILE       also write the simulated ticks to a file
   --max-quantity N   largest order, in shares (10000)

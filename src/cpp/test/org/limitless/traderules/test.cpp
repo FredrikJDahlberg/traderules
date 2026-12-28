@@ -2,6 +2,7 @@
 
 #include "org/limitless/traderules/checks.h"
 #include "org/limitless/traderules/feed.h"
+#include "org/limitless/traderules/markets.h"
 #include "org/limitless/traderules/plan.h"
 
 /// Tests the engine, the interpreter, the handwritten rules and the generated C++.
@@ -159,6 +160,31 @@ static void rows() {
     check(yes > 100'000, "too few matches");
 }
 
+/// The window is in the time of the rule's market.
+static void markets() {
+    std::string known;
+    for (auto& [market, zone] : MARKET_ZONES) known += market + " " + zone + "\n";
+    check(known == slurp("markets.txt"), "the markets differ from Java's");
+    const std::map<std::string, int> names = {{"SEB@XSTO", 0}, {"700@XLON", 1}, {"1C@XNYS", 2}};
+    std::string text = slurp("markets.rules");
+    for (std::string version : workload::VERSIONS) {
+        if (version == "HANDWRITTEN") continue;
+        auto rules = readRules(text, names, "SEK");
+        auto lists = listsOf(rules, 3);
+        Orders orders;
+        workload::with(version, "", rules, lists, [&](auto& e) {
+            Engine engine(rules, lists, e, orders);
+            engine.startDay(2026, 3, 27);
+            Tick t;
+            t.bid = 995'000;
+            int64_t midnight = localNanos(2026, 3, 27, 0, "Europe/London");  // the same as UTC
+            for (int minute = 0; minute < 24 * 60; minute += 5)
+                for (int i = 0; i < 3; i++) engine.onTick(midnight + minute * 60'000'000'000, i, t);
+        });
+        check(orders.list == lines(slurp("markets.orders")), version + ": the markets' orders differ from Java's");
+    }
+}
+
 /// Ticks written to a file must come back unchanged.
 static void feeds() {
     const int64_t most = std::numeric_limits<int64_t>::max();
@@ -202,6 +228,7 @@ int main(int argc, char** argv) {
             invalid();
             safety();
             zones();
+            markets();
             rows();
             failing(with, workload::VERSIONS);
             feeds();

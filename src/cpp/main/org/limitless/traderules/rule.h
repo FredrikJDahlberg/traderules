@@ -57,7 +57,7 @@ struct RuleError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-/// Parses rule text, checks its units and resolves instrument names.
+/// Parses rule text, checks its units and resolves instrument names. Those given have the market, as in ERICB@XSTO.
 std::vector<Rule> readRules(const std::string& text, const std::map<std::string, int>& instruments, const std::string& currency);
 
 /// Reading text and evaluating it both go deeper for each "not" and bracket, and must not run out of stack.

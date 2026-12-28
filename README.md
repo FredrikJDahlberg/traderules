@@ -107,6 +107,8 @@ A refused order does not count as sent, so the rule may try again on the next ti
 
 ### Time zones
 
+A rule's window is in the local time of its market. The markets a rule can name are in `Markets.java` and `markets.h`, and a test checks that they are the same. To add a market, add it to both.
+
 Java takes the time zones from the JDK, and C++ from the system's files in `/usr/share/zoneinfo`. If one is older than the other, a rule's window can open and close at different times in the two. Update both to compare them.
 
 On 2026-12-28, OpenJDK 25.0.1 (zone data 2025b) and macOS (2026f) were compared for all zones. For part of 2026 they gave different times in:
@@ -123,7 +125,7 @@ The other zones agreed. A test checks ten of them, among them Stockholm, London,
 ```sh
 cmake -S src/cpp -B build/cpp-checked -DCHECKED=ON && cmake --build build/cpp-checked --target replay
 ctest --test-dir build/cpp-checked -R replay -j 4 --output-on-failure
-build/cpp-checked/replay my.rules --seed 7 --days 10     # simulated days, on instruments S0@XSTO and on
+build/cpp-checked/replay my.rules --seed 7 --days 10     # simulated days, on market XSTO, instruments S0 and on
 build/cpp-checked/replay my.rules --ticks history.csv    # recorded ticks; feed.h describes the file
 ```
 

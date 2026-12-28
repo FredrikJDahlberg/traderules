@@ -25,7 +25,7 @@ public final class RuleReader {
     private final Map<String, Integer> instruments;
     private final String currency;
 
-    /** All instruments of this test trade in one currency. */
+    /** Instruments are named with their market, as in ERICB@XSTO. All of this test trade in one currency. */
     public RuleReader(Map<String, Integer> instruments, String currency) {
         this.instruments = instruments;
         this.currency = currency;
@@ -73,20 +73,16 @@ public final class RuleReader {
     }
 
     private Rule rule(TradeRulesPerfParser.TradeRuleContext c) {
-        int[] ids = c.INSTRUMENT().stream().mapToInt(i -> {
-            Integer id = instruments.get(i.getText());
-            if (id == null) throw error(i.getSymbol(), "unknown instrument " + i.getText());
+        String market = c.name(0).getText(), zone = Markets.ZONES.get(market);
+        if (zone == null) throw error(c.name(0).start, "unknown market " + market);
+        int[] ids = c.name().stream().skip(1).mapToInt(i -> {
+            Integer id = instruments.get(i.getText() + "@" + market);
+            if (id == null) throw error(i.start, "unknown instrument " + i.getText() + " on " + market);
             return id;
         }).toArray();
         if (java.util.Arrays.stream(ids).distinct().count() != ids.length) throw error(c.start, "instrument named twice");
         LocalTime from = time(c.TIME(0).getSymbol()), to = time(c.TIME(1).getSymbol());
         if (!from.isBefore(to)) throw error(c.TIME(1).getSymbol(), "the window must end after it starts");
-        ZoneId zone;
-        try {
-            zone = ZoneId.of(c.ZONE().getText());
-        } catch (DateTimeException e) {
-            throw error(c.ZONE().getSymbol(), "unknown time zone " + c.ZONE().getText());
-        }
         int daily = Math.toIntExact(integer(c.INT(0).getSymbol()));
         long minutes = c.INT().size() > 1 ? integer(c.INT(1).getSymbol()) : 0;
         if (daily < 1) throw error(c.INT(0).getSymbol(), "daily must be at least 1");
@@ -98,7 +94,7 @@ public final class RuleReader {
         Typed limit = level(a.level());
         if (limit.unit != Unit.PRICE) throw error(a.level().start, "the limit must be a price");
         String name = c.STRING().getText();
-        return new Rule(name.substring(1, name.length() - 1), ids, from, to, zone, condition(c.condition()),
+        return new Rule(name.substring(1, name.length() - 1), ids, from, to, ZoneId.of(zone), condition(c.condition()),
                 a.start.getText().equals("buy"), quantity, limit.operand, daily, minutes * 60_000_000_000L);
     }
 

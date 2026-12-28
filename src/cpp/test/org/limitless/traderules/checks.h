@@ -47,7 +47,7 @@ void fuzz(With with, const std::vector<std::string>& versions) {
     std::string all;
     for (int i = 0; i < n; i++) {
         std::string t = texts[i];
-        all += t.replace(t.find("S0@"), 2, "S" + std::to_string(i)) + "\n";
+        all += t.replace(t.find("S0;"), 2, "S" + std::to_string(i)) + "\n";
     }
     auto rules = readRules(all, workload::names(n), "SEK");
     auto lists = listsOf(rules, n);
@@ -125,7 +125,7 @@ void sameWorkload(With with, const std::vector<std::string>& versions) {
 template <class With>
 void counting(With with, const std::vector<std::string>& versions) {
     auto rules = readRules(
-        "rule \"r\" { instruments: S0@XSTO; window: 09:00 .. 17:25, Europe/Stockholm; when: bid > 1 SEK; "
+        "rule \"r\" { market: XSTO; instruments: S0; window: 09:00 .. 17:25; when: bid > 1 SEK; "
         "then: buy { quantity: 1 shares, limit: bid }; daily: 2, 10 minutes apart; }",
         workload::names(1), "SEK");
     auto lists = listsOf(rules, 1);
