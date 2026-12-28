@@ -306,6 +306,37 @@ The higher p99.9 for generated C++ on one instrument, 146 against 110 µs, comes
 
 The figures in all other sections are without the limits.
 
+## Java with the Graal compiler
+
+Graal does not make batched rules measurably faster at p50. For rules evaluated one at a time, it nearly halves the latency with 10,000 varied rules on one instrument, from 117 to 60 µs for the shared class. With 100 similar rules it is mostly slower.
+
+Graal replaces C2, the compiler that the JVM normally uses for its most optimised code. The rules and the engine are the same. GraalVM was also measured with C2, to separate the compiler from the JVM: those figures are close to OpenJDK’s, so the differences come from Graal.
+
+Latency per tick for 10,000 varied rules, as p50 / p99 / p99.9:
+
+| Rules | Version | OpenJDK, C2 | GraalVM, C2 | GraalVM, Graal |
+| --- | --- | --- | --- | --- |
+| 1 instrument (µs) | Handwritten | 109.2 / 134.9 / 145.6 | 110.3 / 137.5 / 160.3 | 52.5 / 95.4 / 157.3 |
+| 1 instrument (µs) | Shared class | 117.1 / 145.7 / 263.7 | 114.7 / 140.0 / 153.6 | 60.3 / 101.0 / 130.8 |
+| 1 instrument (µs) | Batched | 7.5 / 15.3 / 25.2 | 7.1 / 15.2 / 21.0 | 7.0 / 16.1 / 53.1 |
+| 100 instruments (ns) | Handwritten | 1,750 / 2,124 / 13,048 | 1,750 / 2,084 / 9,692 | 1,458 / 1,832 / 7,879 |
+| 100 instruments (ns) | Shared class | 1,874 / 2,164 / 7,416 | 1,874 / 2,164 / 6,370 | 1,624 / 2,000 / 6,230 |
+| 100 instruments (ns) | Batched | 292 / 500 / 3,555 | 292 / 500 / 1,817 | 292 / 542 / 1,416 |
+
+Latency per tick in ns for 100 similar rules on one instrument, with every comparison evaluated:
+
+| Rule size | Version | OpenJDK, C2 | GraalVM, C2 | GraalVM, Graal |
+| --- | --- | --- | --- | --- |
+| Medium | Handwritten | 166 / 167 / 292 | 166 / 167 / 334 | 292 / 334 / 917 |
+| Medium | Shared class | 208 / 209 / 334 | 208 / 209 / 349 | 292 / 333 / 874 |
+| Large | Handwritten | 208 / 209 / 375 | 208 / 209 / 416 | 333 / 375 / 1,993 |
+| Large | Shared class | 625 / 750 / 11,367 | 584 / 667 / 5,389 | 500 / 542 / 3,332 |
+
+- **Cost of the rule language:** with varied rules on Graal, the shared class takes 11 to 15 % longer than handwritten code at p50. With C2 it takes 4 to 7 % longer. Both are faster on Graal, but handwritten code gains more.
+- **Possible reason:** in varied rules the processor cannot easily predict which conditions are true, and Graal may generate code that depends less on that. This was not checked.
+- **Slow ticks:** p99.9 for batched rules on one instrument was 53 µs with Graal, against 21 to 25 µs with C2. It was not measured again.
+- **Setup:** GraalVM Community Edition 25.0.5.1, with a warm-up of 5 seconds for varied rules and 2 seconds for similar ones on all three. Oracle’s GraalVM, which has its own version of the compiler, was not tested. All Java tests also pass on GraalVM.
+
 ## How it was measured
 
 - **Setup:** Apple M1 Pro, OpenJDK 25.0.1 and JMH 1.37 in sample mode, with two JVMs for each configuration. For C++: Apple clang 21 and wasmtime 52.0.1, with two processes for each configuration, the same clock and the same ticks.
