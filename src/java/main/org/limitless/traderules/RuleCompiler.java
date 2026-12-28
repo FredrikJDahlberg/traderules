@@ -1,9 +1,12 @@
 package org.limitless.traderules;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.util.*;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.tools.*;
@@ -19,8 +22,16 @@ import org.limitless.traderules.Rule.*;
 public final class RuleCompiler {
     private static final int PER_FILE = 250;
 
+    /**
+     * The longest text of one generated method. The JVM never optimises a method of more than 8,000 bytes, and refuses one
+     * of more than 64 KB. The text is longer than its bytecode.
+     */
+    static final int MAX_TEXT = 8_000;
+
     /** The numbers of the rule being generated, or null to write them into the code. */
     private final List<Long> numbers;
+    private final StringBuilder methods = new StringBuilder();
+    private int methodCount;
 
     private RuleCompiler(boolean shared) { numbers = shared ? new ArrayList<>() : null; }
 
@@ -85,6 +96,10 @@ public final class RuleCompiler {
                 if (b == null) throw new ClassNotFoundException(name);
                 return defineClass(name, b.toByteArray(), 0, b.size());
             }
+            @Override public InputStream getResourceAsStream(String name) {
+                var b = name.endsWith(".class") ? classes.get(name.substring(0, name.length() - 6).replace('/', '.')) : null;
+                return b == null ? super.getResourceAsStream(name) : new ByteArrayInputStream(b.toByteArray());
+            }
         };
         var result = new ArrayList<Class<?>>();
         try {
@@ -108,7 +123,7 @@ public final class RuleCompiler {
         String code = "    public boolean test(Tick t) {\n      return " + code(r.when(), false) + ";\n    }\n"
                 + "    public long limit(Tick t, long tickSize) {\n"
                 + "      return " + present(l).findFirst().orElseThrow() + " ? Evaluator.round(" + value(l) + ", tickSize, " + r.buy()
-                + ") : Tick.MISSING;\n    }\n";
+                + ") : Tick.MISSING;\n    }\n" + methods;
         for (int k = 0; numbers != null && k < numbers.size(); k++) code = "    private final long n" + k + ";\n" + code;
         return code;
     }
@@ -133,7 +148,38 @@ public final class RuleCompiler {
     }
 
     private String join(Cond[] parts, boolean negated, String operator) {
-        return Arrays.stream(parts).map(p -> code(p, negated)).collect(Collectors.joining(operator, "(", ")"));
+        return join(Arrays.stream(parts).map(p -> code(p, negated)).toList(), operator, this::method);
+    }
+
+    /** Moves a condition to a method of its own, and returns the call. */
+    private String method(String condition) {
+        String call = "x" + methodCount++ + "(t)";
+        methods.append("    private boolean ").append(call.replace("(t)", "(Tick t)")).append(" { return ").append(condition).append("; }\n");
+        return call;
+    }
+
+    /** Joins conditions. If the result is too long for one method, groups of them are moved to methods. */
+    static String join(List<String> parts, String operator, UnaryOperator<String> method) {
+        String all = parts.stream().collect(Collectors.joining(operator, "(", ")"));
+        if (all.length() <= MAX_TEXT) return all;
+        var calls = new ArrayList<String>();
+        for (var group : groups(parts)) calls.add(method.apply(group.stream().collect(Collectors.joining(operator, "(", ")"))));
+        return join(calls, operator, method);
+    }
+
+    /** Neighbouring parts together, as many as fit in one method. */
+    static List<List<String>> groups(List<String> parts) {
+        var groups = new ArrayList<List<String>>();
+        int length = MAX_TEXT;
+        for (String p : parts) {
+            length += p.length() + 4;
+            if (length > MAX_TEXT) {
+                groups.add(new ArrayList<>());
+                length = p.length() + 4;
+            }
+            groups.getLast().add(p);
+        }
+        return groups;
     }
 
     private static Stream<String> present(Operand o) {

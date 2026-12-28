@@ -27,7 +27,7 @@ add_custom_command(
 
 # The engine, the native rules and the interpreter, which need nothing from the other folders.
 add_library(rules STATIC main/${NAMESPACE}/reader.cpp main/${NAMESPACE}/generated.cpp main/${NAMESPACE}/native_batch.cpp
-            main/${NAMESPACE}/interpreter.cpp
+            main/${NAMESPACE}/interpreter.cpp main/${NAMESPACE}/zone.cpp
             ${GEN}/TradeRulesPerfLexer.cpp ${GEN}/TradeRulesPerfParser.cpp)
 target_include_directories(rules PUBLIC main)
 target_include_directories(rules SYSTEM PRIVATE ${GEN} ${ANTLR4_INCLUDE_DIR})

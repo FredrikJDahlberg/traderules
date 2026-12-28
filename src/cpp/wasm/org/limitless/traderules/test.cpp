@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
             faults();
             repeated();
             faultyBits();
+            failing(with, all);
             sameWorkload(with, all);
             mixed(with, some);
             damaged(with, some);

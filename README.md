@@ -105,6 +105,17 @@ src/cpp/bench/bench.py --mixed                # only the mixed rules as written;
 
 A refused order does not count as sent, so the rule may try again on the next tick.
 
+### Time zones
+
+Java takes the time zones from the JDK, and C++ from the system's files in `/usr/share/zoneinfo`. If one is older than the other, a rule's window can open and close at different times in the two. Update both to compare them.
+
+On 2026-12-28, OpenJDK 25.0.1 (zone data 2025b) and macOS (2026f) were compared for all zones. For part of 2026 they gave different times in:
+
+- **Canada:** `America/Vancouver`, `America/Edmonton`, `America/Yellowknife`, `America/Inuvik`, `America/Winnipeg`, `America/Rainy_River`, `Canada/Pacific`, `Canada/Mountain` and `Canada/Central`
+- **Elsewhere:** `America/Havana`, `Africa/Casablanca`, `Africa/El_Aaiun`, `Europe/Chisinau` and `Europe/Tiraspol`
+
+The other zones agreed. A test checks ten of them, among them Stockholm, London, New York and Tokyo.
+
 ### Replaying trading days
 
 `replay` runs the native versions and the interpreter side by side, tick by tick. It stops at the first tick where their orders differ, or where an order breaks its rule's window, daily count or spacing or a safety limit, and prints the rule, the tick and the seed. Build it with `CHECKED` to also stop at memory faults and overflow, in the engine and in the generated code.

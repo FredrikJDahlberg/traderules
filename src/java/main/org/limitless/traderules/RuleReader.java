@@ -19,6 +19,8 @@ public final class RuleReader {
     private enum Unit { PRICE, SHARES }
     private record Typed(Operand operand, Unit unit) { }
     private static final long PRICE_UNITS = 10_000;
+    /** Reading text and evaluating it both go deeper for each "not" and bracket, and must not run out of stack. */
+    static final int MAX_NESTING = 10;
 
     private final Map<String, Integer> instruments;
     private final String currency;
@@ -38,12 +40,36 @@ public final class RuleReader {
         var lexer = new TradeRulesPerfLexer(CharStreams.fromString(text));
         lexer.removeErrorListeners();
         lexer.addErrorListener(fail);
-        var parser = new TradeRulesPerfParser(new CommonTokenStream(lexer));
+        var tokens = new CommonTokenStream(lexer);
+        checkNesting(tokens);
+        var parser = new TradeRulesPerfParser(tokens);
         parser.removeErrorListeners();
         parser.addErrorListener(fail);
         var rules = new ArrayList<Rule>();
         for (var r : parser.ruleFile().tradeRule()) rules.add(rule(r));
         return rules;
+    }
+
+    /** Before parsing, as the parser itself would run out of stack. */
+    private static void checkNesting(CommonTokenStream tokens) {
+        tokens.fill();
+        var open = new ArrayList<Integer>();  // for each bracket, itself and the "not"s before it
+        int depth = 0, nots = 0;
+        for (Token t : tokens.getTokens()) {
+            String text = t.getText();
+            if (text.equals("not")) {
+                nots++;
+            } else {
+                if (text.equals("(")) {
+                    open.add(nots + 1);
+                    depth += nots + 1;
+                } else if (text.equals(")") && !open.isEmpty()) {
+                    depth -= open.removeLast();
+                }
+                nots = 0;
+            }
+            if (depth + nots > MAX_NESTING) throw error(t, "more than " + MAX_NESTING + " brackets and \"not\"s inside each other");
+        }
     }
 
     private Rule rule(TradeRulesPerfParser.TradeRuleContext c) {
@@ -65,6 +91,7 @@ public final class RuleReader {
         long minutes = c.INT().size() > 1 ? integer(c.INT(1).getSymbol()) : 0;
         if (daily < 1) throw error(c.INT(0).getSymbol(), "daily must be at least 1");
         if (daily > 1 && minutes < 1) throw error(c.INT(0).getSymbol(), "a daily count above 1 needs a spacing");
+        if (minutes > 24 * 60) throw error(c.INT(1).getSymbol(), "the spacing cannot exceed a day");
         var a = c.action();
         long quantity = integer(a.INT().getSymbol());
         if (quantity < 1) throw error(a.INT().getSymbol(), "quantity must be at least 1 share");
@@ -72,7 +99,7 @@ public final class RuleReader {
         if (limit.unit != Unit.PRICE) throw error(a.level().start, "the limit must be a price");
         String name = c.STRING().getText();
         return new Rule(name.substring(1, name.length() - 1), ids, from, to, zone, condition(c.condition()),
-                a.start.getText().equals("buy"), quantity, limit.operand, daily, Math.multiplyExact(minutes, 60_000_000_000L));
+                a.start.getText().equals("buy"), quantity, limit.operand, daily, minutes * 60_000_000_000L);
     }
 
     private Cond condition(TradeRulesPerfParser.ConditionContext c) {

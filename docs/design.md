@@ -295,7 +295,7 @@ STRING      : '"' ~["\r\n]* '"' ;
 WS          : [ \t\r\n]+ -> skip ;
 ```
 
-The type checker, not the grammar, checks units, times, currencies and the spacing that a count above 1 needs. Parsing and type checking do not run per tick, so they are timed separately.
+The type checker, not the grammar, checks units, times, currencies and the spacing that a count above 1 needs. The reader also refuses a spacing of more than a day, and more than 10 brackets and `not`s inside each other. Parsing and type checking do not run per tick, so they are timed separately.
 
 | Rule size | Comparisons | Condition |
 | --- | --- | --- |

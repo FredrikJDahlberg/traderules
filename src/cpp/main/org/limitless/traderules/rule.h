@@ -60,6 +60,9 @@ struct RuleError : std::runtime_error {
 /// Parses rule text, checks its units and resolves instrument names.
 std::vector<Rule> readRules(const std::string& text, const std::map<std::string, int>& instruments, const std::string& currency);
 
+/// Reading text and evaluating it both go deeper for each "not" and bracket, and must not run out of stack.
+constexpr int MAX_NESTING = 10;
+
 /// For each instrument, the numbers of its rules.
 using RuleLists = std::vector<std::vector<int>>;
 RuleLists listsOf(const std::vector<Rule>& rules, int instruments);

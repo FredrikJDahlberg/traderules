@@ -1,3 +1,5 @@
+#include <cstdlib>
+
 #include "org/limitless/traderules/checks.h"
 #include "org/limitless/traderules/feed.h"
 
@@ -99,6 +101,32 @@ static void safety() {
     check(presser.orders == 3, "orders after the button was pressed: " + std::to_string(presser.orders));
 }
 
+/// The same local times as in Java, without changing the process's time zone.
+static void zones() {
+    setenv("TZ", "Asia/Tokyo", 1);
+    tzset();
+    auto all = lines(slurp("zones.txt"));
+    check(all.size() > 100'000, "too few local times");
+    for (auto& line : all) {
+        std::istringstream in(line);
+        std::string zone;
+        int year, month, day, minute;
+        int64_t expected;
+        in >> zone >> year >> month >> day >> minute >> expected;
+        int64_t found = localNanos(year, month, day, minute, zone);
+        check(found == expected, "the time " + line + " is " + std::to_string(found));
+    }
+    check(localNanos(2026, 1, 60, 0, "Europe/Stockholm") == localNanos(2026, 3, 1, 0, "Europe/Stockholm"), "a day past the month's end");
+    check(std::getenv("TZ") == std::string("Asia/Tokyo"), "the process's time zone was changed");
+    bool thrown = false;
+    try {
+        localNanos(2026, 1, 1, 0, "Europe/Nowhere");
+    } catch (const std::runtime_error&) {
+        thrown = true;
+    }
+    check(thrown, "accepted an unknown time zone");
+}
+
 /// Ticks written to a file must come back unchanged.
 static void feeds() {
     const int64_t most = std::numeric_limits<int64_t>::max();
@@ -141,6 +169,8 @@ int main(int argc, char** argv) {
             counting(with, some);
             invalid();
             safety();
+            zones();
+            failing(with, workload::VERSIONS);
             feeds();
             handwritten();
             sameWorkload(with, workload::VERSIONS);

@@ -154,6 +154,44 @@ void counting(With with, const std::vector<std::string>& versions) {
         });
 }
 
+/// If an order cannot be sent, the rest of the tick's matches must not be sent on a later tick, of any instrument.
+template <class With>
+void failing(With with, const std::vector<std::string>& versions) {
+    struct Failing : Orders {
+        bool fails = true;
+        void order(int rule, int instrument, bool buy, int64_t quantity, int64_t limit) {
+            if (fails) throw std::runtime_error("cannot send");
+            Orders::order(rule, instrument, buy, quantity, limit);
+        }
+    };
+    auto rules = readRules(workload::texts("SMALL", 400, 2), workload::names(2), "SEK");
+    auto lists = listsOf(rules, 2);
+    int64_t time = localNanos(2026, 1, 2, 10 * 60, "Europe/Stockholm");
+    for (auto& version : versions)
+        with(version, "SMALL", rules, lists, [&](auto& e) {
+            Failing orders;
+            Engine engine(rules, lists, e, orders);
+            Tick t;
+            t.vwap = 1'000'000;
+            t.last = 900'000;  // all rules are true
+            engine.onTick(time, 0, t);  // nothing may be sent before the first day
+            engine.startDay(2026, 1, 2);
+            bool thrown = false;
+            try {
+                engine.onTick(time, 0, t);
+            } catch (const std::runtime_error&) {
+                thrown = true;
+            }
+            check(thrown, version + " hid that an order could not be sent");
+            orders.fails = false;
+            t.last = 994'998;  // only the first rule of each instrument is true
+            engine.onTick(time + 120'000'000'000, 1, t);
+            engine.onTick(time + 120'000'000'000, 0, t);
+            check(orders.list == std::vector<std::string>{"1 1 true 500 994900", "0 0 true 500 994900"},
+                  version + " sent " + std::to_string(orders.list.size()) + " orders after a failure");
+        });
+}
+
 /// The batched version on rules of a few shapes per instrument: the same rules and limits as Java's interpreter.
 template <class E>
 void batches(const std::string& version, int instruments, int copies) {

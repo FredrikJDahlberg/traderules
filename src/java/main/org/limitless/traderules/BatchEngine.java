@@ -1,6 +1,7 @@
 package org.limitless.traderules;
 
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
 import org.limitless.traderules.Engine.Active;
 
@@ -61,6 +62,16 @@ public final class BatchEngine implements RuleRunner {
         }
         var in = instruments[t.instrument];
         if (time < in.from || time >= in.to) return;
+        try {
+            evaluate(in, time, t);
+        } catch (Throwable e) {
+            // What is left of this tick's matches must not be sent on a later one.
+            Arrays.fill(in.bits, 0);
+            throw e;
+        }
+    }
+
+    private void evaluate(Instrument in, long time, Tick t) {
         boolean any = false;
         for (Batch b : in.batches) any |= b.evaluate(t, tickSize, in.bits, in.limits);
         if (!any) return;

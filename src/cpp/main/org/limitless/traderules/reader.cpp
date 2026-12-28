@@ -128,7 +128,8 @@ struct Reader {
         int64_t minutes = c->INT().size() > 1 ? integer(c->INT(1)->getSymbol()) : 0;
         if (r.daily < 1) fail(c->INT(0)->getSymbol(), "daily must be at least 1");
         if (r.daily > 1 && minutes < 1) fail(c->INT(0)->getSymbol(), "a daily count above 1 needs a spacing");
-        if (__builtin_mul_overflow(minutes, 60'000'000'000LL, &r.spacingNanos)) fail(c->INT(1)->getSymbol(), "the spacing is too long");
+        if (minutes > 24 * 60) fail(c->INT(1)->getSymbol(), "the spacing cannot exceed a day");
+        r.spacingNanos = minutes * 60'000'000'000LL;
         auto* a = c->action();
         r.buy = a->start->getText() == "buy";
         r.quantity = integer(a->INT()->getSymbol());
@@ -141,6 +142,29 @@ struct Reader {
     }
 };
 
+/// Before parsing, as the parser itself would run out of stack.
+void checkNesting(antlr4::CommonTokenStream& tokens) {
+    tokens.fill();
+    std::vector<int> open;  // for each bracket, itself and the "not"s before it
+    int depth = 0, nots = 0;
+    for (auto* t : tokens.getTokens()) {
+        std::string text = t->getText();
+        if (text == "not") {
+            nots++;
+        } else {
+            if (text == "(") {
+                open.push_back(nots + 1);
+                depth += nots + 1;
+            } else if (text == ")" && !open.empty()) {
+                depth -= open.back();
+                open.pop_back();
+            }
+            nots = 0;
+        }
+        if (depth + nots > MAX_NESTING) fail(t, "more than " + std::to_string(MAX_NESTING) + " brackets and \"not\"s inside each other");
+    }
+}
+
 }  // namespace
 
 std::vector<Rule> readRules(const std::string& text, const std::map<std::string, int>& instruments, const std::string& currency) {
@@ -150,6 +174,7 @@ std::vector<Rule> readRules(const std::string& text, const std::map<std::string,
     lexer.removeErrorListeners();
     lexer.addErrorListener(&thrower);
     antlr4::CommonTokenStream tokens(&lexer);
+    checkNesting(tokens);
     Parser parser(&tokens);
     parser.removeErrorListeners();
     parser.addErrorListener(&thrower);

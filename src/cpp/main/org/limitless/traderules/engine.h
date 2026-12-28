@@ -1,26 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <bit>
-#include <cstdlib>
-#include <ctime>
 
 #include "org/limitless/traderules/evaluator.h"
 #include "org/limitless/traderules/safety.h"
+#include "org/limitless/traderules/zone.h"
 
 namespace org::limitless::traderules {
-
-inline int64_t localNanos(int year, int month, int day, int minute, const std::string& zone) {
-    setenv("TZ", zone.c_str(), 1);
-    tzset();
-    std::tm t{};
-    t.tm_year = year - 1900;
-    t.tm_mon = month - 1;
-    t.tm_mday = day;
-    t.tm_hour = minute / 60;
-    t.tm_min = minute % 60;
-    t.tm_isdst = -1;
-    return int64_t(std::mktime(&t)) * 1'000'000'000;
-}
 
 /// An Evaluator leaves the matches in a list, so their orders are sent in a second pass. Versions that answer for one rule at
 /// a time, such as the interpreter, need no list.
@@ -34,6 +21,7 @@ class Engine {
         int sent, daily, id;
         bool buy, ready;
     };
+    static constexpr std::pair<int64_t, int64_t> CLOSED = {std::numeric_limits<int64_t>::max(), MISSING};
     const std::vector<Rule>& rules;
     Versions& evaluator;
     Sink& sink;
@@ -57,6 +45,7 @@ public:
             for (int i : list)
                 actives.push_back({0, 0, 0, rules[i].spacingNanos, rules[i].quantity, 0, rules[i].daily, i, rules[i].buy, false});
         }
+        open.assign(byInstrument.size(), CLOSED);  // until the first startDay
     }
 
     /// Sets the day's windows and clears the counts. Called before the open, not per tick.
@@ -69,7 +58,7 @@ public:
         };
         open.clear();
         for (auto& actives : byInstrument) {
-            auto& [from, to] = open.emplace_back(std::numeric_limits<int64_t>::max(), MISSING);
+            auto& [from, to] = open.emplace_back(CLOSED);
             for (Active& a : actives) {
                 a.from = at(rules[a.id], rules[a.id].fromMinute);
                 a.to = at(rules[a.id], rules[a.id].toMinute);
@@ -88,25 +77,37 @@ public:
     }
 
 private:
+    /// Windows, daily counts and spacing are checked only for the rules whose condition is true.
+    void sendMarked(int64_t time, int instrument, const Tick& t) {
+        if (!evaluator.evaluate(instrument, t)) return;
+        auto& actives = byInstrument[instrument];
+        uint64_t* words = evaluator.bits();
+        const int64_t* limits = evaluator.limits();
+        for (size_t w = 0; w * 64 < actives.size(); w++) {
+            uint64_t bits = words[w];
+            if (!bits) continue;
+            words[w] = 0;
+            for (; bits; bits &= bits - 1) {
+                size_t i = w * 64 + size_t(std::countr_zero(bits));
+                if (i >= actives.size()) [[unlikely]]
+                    throw std::runtime_error("match for a rule that does not exist");
+                Active& a = actives[i];
+                if (a.sent >= a.daily || time < a.from || time >= a.to || time < a.earliest) continue;
+                if (int64_t limit = limits[i]; limit != MISSING) send(a, time, instrument, limit, t);
+            }
+        }
+    }
+
     void evaluate(int64_t time, int instrument, const Tick& t) {
         auto& actives = byInstrument[instrument];
         if constexpr (AnswersWithBits<Versions>) {
-            // Windows, daily counts and spacing are checked only for the rules whose condition is true.
-            if (time < open[instrument].first || time >= open[instrument].second || !evaluator.evaluate(instrument, t)) return;
-            uint64_t* words = evaluator.bits();
-            const int64_t* limits = evaluator.limits();
-            for (size_t w = 0; w * 64 < actives.size(); w++) {
-                uint64_t bits = words[w];
-                if (!bits) continue;
-                words[w] = 0;
-                for (; bits; bits &= bits - 1) {
-                    size_t i = w * 64 + size_t(std::countr_zero(bits));
-                    if (i >= actives.size()) [[unlikely]]
-                        throw std::runtime_error("match for a rule that does not exist");
-                    Active& a = actives[i];
-                    if (a.sent >= a.daily || time < a.from || time >= a.to || time < a.earliest) continue;
-                    if (int64_t limit = limits[i]; limit != MISSING) send(a, time, instrument, limit, t);
-                }
+            if (time < open[instrument].first || time >= open[instrument].second) return;
+            try {
+                sendMarked(time, instrument, t);
+            } catch (...) {
+                // What is left of this tick's matches must not be sent on a later one. The bits are shared by all instruments.
+                std::fill_n(evaluator.bits(), (actives.size() + 63) / 64, 0);
+                throw;
             }
         } else if constexpr (!std::is_base_of_v<Evaluator, Versions>) {
             for (size_t i = 0; i < actives.size(); i++) {
