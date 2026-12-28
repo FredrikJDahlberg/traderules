@@ -310,6 +310,8 @@ The figures in all other sections are without the limits.
 
 Graal does not make batched rules measurably faster at p50. For rules evaluated one at a time, it nearly halves the latency with 10,000 varied rules on one instrument, from 117 to 60 µs for the shared class. With 100 similar rules it is mostly slower.
 
+**Conclusion:** for Java, use batched rules on OpenJDK. At p50 with 10,000 varied rules, they are about 8 times as fast on one instrument as rules evaluated one at a time on Graal, and between 5 and 6 times as fast on 100 instruments. Graal would only matter if it made batched rules faster.
+
 Graal replaces C2, the compiler that the JVM normally uses for its most optimised code. The rules and the engine are the same. GraalVM was also measured with C2, to separate the compiler from the JVM: those figures are close to OpenJDK’s, so the differences come from Graal.
 
 Latency per tick for 10,000 varied rules, as p50 / p99 / p99.9:
