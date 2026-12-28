@@ -1,0 +1,512 @@
+package org.limitless.traderules;
+
+import java.io.*;
+import java.nio.file.*;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.*;
+import org.limitless.traderules.Workload.*;
+
+/** Plain checks without a test framework, so that the project needs nothing but ANTLR. */
+public final class RulesTest {
+    private static int checks;
+
+    /** With -Dgolden=folder, the cases and the interpreter's results are written there for the C++ version. */
+    private static final String GOLDEN = System.getProperty("golden");
+    private static final List<String> INVALID = new ArrayList<>();
+
+    private static DataOutputStream golden(String name) throws IOException {
+        return new DataOutputStream(GOLDEN == null ? OutputStream.nullOutputStream()
+                : new BufferedOutputStream(Files.newOutputStream(Path.of(GOLDEN, name)), 1 << 16));
+    }
+
+    private static void write(DataOutputStream out, Tick t) throws IOException {
+        for (int f = 0; f < 7; f++) out.writeLong(t.get(f));
+    }
+
+    private static void check(boolean ok, String what) {
+        checks++;
+        if (!ok) throw new AssertionError(what);
+    }
+
+    private static String rule(String when, String limit, String daily) {
+        return "rule \"r\" { instruments: S0@XSTO; window: 09:00 .. 17:25, Europe/Stockholm; when: " + when
+                + "; then: " + limit + "; daily: " + daily + "; }\n";
+    }
+
+    private static final String BUY = "buy { quantity: 500 shares, limit: last price }";
+
+    private static void rejects(String text, String message) {
+        INVALID.add(text);
+        try {
+            Workload.reader(1).read(text);
+        } catch (RuleReader.RuleException e) {
+            check(e.getMessage().contains(message), "wrong message: " + e.getMessage());
+            return;
+        }
+        throw new AssertionError("accepted, expected: " + message);
+    }
+
+    private static boolean[] both(String when, Tick t) {
+        var r = Workload.reader(1).read(rule(when, BUY, "1"));
+        return new boolean[] {new Interpreter(r.get(0)).test(t), RuleCompiler.compile(r, false)[0].test(t),
+                RuleCompiler.compile(r, true)[0].test(t)};
+    }
+
+    private static void holds(String when, Tick t, boolean expected) {
+        for (boolean b : both(when, t)) check(b == expected, when + " should be " + expected);
+    }
+
+    private static Tick tick() {
+        var t = new Tick();
+        t.last = 995_000; t.bid = 994_000; t.ask = 996_000; t.spread = 2_000;
+        t.position = 100; t.vwap = 1_000_000; t.volume = 50_000;
+        return t;
+    }
+
+    private static void semantics() {
+        var t = tick();
+        holds("last price < 0.5 % below today.vwap", t, false);
+        holds("last price <= 0.5 % below today.vwap", t, true);
+        holds("last price = 50 bps below today.vwap", t, true);
+        holds("last price < 0.4999 % below today.vwap", t, true);
+        holds("spread <= 0.20 SEK and position = 100 shares", t, true);
+        holds("not (bid > 99.5 SEK or ask < 99 SEK)", t, true);
+        t.vwap = Tick.MISSING;
+        holds("last price < today.vwap", t, false);
+        holds("not last price < today.vwap", t, false);
+        holds("last price < today.vwap or bid > 1 SEK", t, true);
+        holds("not (last price < today.vwap and bid < 1 SEK)", t, true);
+    }
+
+    private static void errors() {
+        rejects(rule("bid < 500 shares", BUY, "1"), "cannot compare");
+        rejects(rule("bid < 5 EUR", BUY, "1"), "trades in SEK");
+        rejects(rule("bid < 5 SEK", BUY, "3"), "needs a spacing");
+        rejects(rule("bid < 5 SEK", BUY, "0"), "at least 1");
+        rejects(rule("bid < 101 % below ask", BUY, "1"), "100 %");
+        rejects(rule("bid < 0.00001 SEK", BUY, "1"), "too many decimals");
+        rejects(rule("bid < 5 SEK", "buy { quantity: 1 shares, limit: position }", "1"), "must be a price");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("S0", "S9"), "unknown instrument");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("17:25", "25:99"), "not a time");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("17:25", "08:00"), "must end after");
+        rejects(rule("bid < 5 SEK", BUY, "1").replace("Stockholm", "Nowhere"), "time zone");
+        rejects(rule("last price crosses below today.vwap", BUY, "1"), "token recognition");
+    }
+
+    private static void rounding() {
+        for (String side : List.of("buy", "sell")) {
+            var r = Workload.reader(1).read(rule("bid > 1 SEK", side + " { quantity: 1 shares, limit: 0.5 % below last price }", "1"));
+            var t = tick();
+            t.last = 1_013_700;  // 101.37 less 0.5 % is 100.86315
+            for (Evaluator e : List.of(new Interpreter(r.get(0)), RuleCompiler.compile(r, false)[0], RuleCompiler.compile(r, true)[0])) {
+                check(e.limit(t, 100) == (side.equals("buy") ? 1_008_600 : 1_008_700), side + " rounding");
+                long last = t.last;
+                t.last = Tick.MISSING;
+                check(e.limit(t, 100) == Tick.MISSING, "missing limit");
+                t.last = last;
+            }
+        }
+    }
+
+    private static void counting() {
+        var rules = Workload.reader(1).read(rule("bid > 1 SEK", BUY, "2, 10 minutes apart"));
+        for (var version : List.of(Version.COMPILED, Version.BATCHED)) counting(rules, version);
+    }
+
+    private static void counting(List<Rule> rules, Version version) {
+        int[] orders = {0};
+        var engine = Workload.runner(version, null, rules, 1, (r, i, b, q, l) -> orders[0]++);
+        var day = LocalDate.of(2026, 3, 27);  // the clocks change on 29 March
+        long minute = 60_000_000_000L;
+        for (int d = 0; d < 4; d++) {
+            orders[0] = 0;
+            engine.startDay(day.plusDays(d));
+            long open = Engine.nanos(day.plusDays(d).atTime(9, 0).atZone(ZoneId.of("Europe/Stockholm")));
+            engine.onTick(open - 1, tick());
+            check(orders[0] == 0, "before the window");
+            engine.onTick(open, tick());
+            engine.onTick(open + 10 * minute - 1, tick());
+            check(orders[0] == 1, "first order, then spacing");
+            engine.onTick(open + 505 * minute, tick());
+            check(orders[0] == 1, "the window's end is outside it");
+            engine.onTick(open + 10 * minute, tick());
+            engine.onTick(open + 30 * minute, tick());
+            check(orders[0] == 2, "daily count");
+        }
+    }
+
+    /**
+     * Random rules on random ticks near the thresholds, with missing values: compiled must equal interpreted.
+     * A failure prints the rule and the tick, which is enough to write a fixed test. The seed alone would
+     * repeat it only until this generator changes.
+     */
+    private static void fuzz(long seed) throws IOException {
+        var random = new Random(seed);
+        var texts = new ArrayList<String>();
+        for (int i = 0; i < 1_000; i++)
+            texts.add(rule(condition(random, 3), (random.nextBoolean() ? "buy" : "sell") + " { quantity: 1 shares, limit: " + level(random, true) + " }", "1"));
+        var rules = Workload.reader(1).read(String.join("", texts));
+        var compiled = RuleCompiler.compile(rules, false);
+        var shared = RuleCompiler.compile(rules, true);
+        int yes = 0, no = 0;
+        var out = golden("fuzz.bin");
+        for (int i = 0; i < rules.size(); i++) {
+            var interpreter = new Interpreter(rules.get(i));
+            for (int k = 0; k < 500; k++) {
+                var t = new Tick();
+                for (int f = 0; f < 7; f++) t.set(f, random.nextInt(8) == 0 ? Tick.MISSING : 9_900 + random.nextInt(200));
+                boolean expected = interpreter.test(t);
+                long limit = interpreter.limit(t, 100);
+                if (expected) yes++; else no++;
+                write(out, t);
+                out.writeLong(expected ? 1 : 0);
+                out.writeLong(limit);
+                String where = texts.get(i);
+                same("compiled test", expected, compiled[i].test(t), seed, where, t);
+                same("shared test", expected, shared[i].test(t), seed, where, t);
+                same("compiled limit", limit, compiled[i].limit(t, 100), seed, where, t);
+                same("shared limit", limit, shared[i].limit(t, 100), seed, where, t);
+            }
+        }
+        out.close();
+        if (GOLDEN != null) {
+            Files.writeString(Path.of(GOLDEN, "fuzz.txt"), String.join("", texts));
+            Files.writeString(Path.of(GOLDEN, "invalid.txt"), String.join("", INVALID));
+        }
+        check(yes > 50_000 && no > 50_000, "one-sided fuzz: " + yes + " true, " + no + " false");
+        System.out.println("fuzz with seed " + seed + ": " + yes + " true, " + no + " false");
+    }
+
+    private static void same(String what, Object interpreted, Object actual, long seed, String rule, Tick t) {
+        checks++;
+        if (interpreted.equals(actual)) return;
+        var b = new StringBuilder(what).append(" gives ").append(actual).append(", the interpreter ").append(interpreted)
+                .append("\nseed: ").append(seed).append("\nrule: ").append(rule).append("tick:");
+        for (int f = 0; f < 7; f++) b.append(' ').append(Tick.FIELDS[f]).append('=').append(t.get(f) == Tick.MISSING ? "missing" : t.get(f));
+        throw new AssertionError(b);
+    }
+
+    private static String level(Random r, boolean price) {
+        String offset = r.nextBoolean() ? "" : r.nextInt(100) + (r.nextBoolean() ? " bps " : "." + r.nextInt(10) + " bps ") + (r.nextBoolean() ? "above " : "below ");
+        return offset + (price ? List.of("last price", "bid", "ask", "spread", "today.vwap").get(r.nextInt(5))
+                : r.nextBoolean() ? "position" : "today.volume");
+    }
+
+    private static String condition(Random r, int depth) {
+        if (depth == 0 || r.nextInt(4) == 0) {
+            boolean price = r.nextInt(3) > 0;
+            String right = r.nextBoolean() ? level(r, price)
+                    : price ? String.format(Locale.ROOT, "%.4f SEK", (9_900 + r.nextInt(200)) / 10_000.0) : 9_900 + r.nextInt(200) + " shares";
+            return level(r, price) + " " + List.of("<", "<=", ">", ">=", "=").get(r.nextInt(5)) + " " + right;
+        }
+        return switch (r.nextInt(3)) {
+            case 0 -> "not (" + condition(r, depth - 1) + ")";
+            case 1 -> "(" + condition(r, depth - 1) + ") and (" + condition(r, depth - 1) + ")";
+            default -> "(" + condition(r, depth - 1) + ") or (" + condition(r, depth - 1) + ")";
+        };
+    }
+
+    private static void sharing() {
+        var evaluators = RuleCompiler.compile(Workload.rules(Size.LARGE, 50, 1), true);
+        check(Arrays.stream(evaluators).map(Object::getClass).distinct().count() == 1, "one shape, one class");
+        evaluators = RuleCompiler.compile(Workload.rules(Size.LARGE, 50, 1), false);
+        check(Arrays.stream(evaluators).map(Object::getClass).distinct().count() == 50, "one class per rule");
+    }
+
+    /** The benchmark's own rules: all versions must send the same orders. */
+    private static void workload() throws IOException {
+        for (var size : Size.values())
+            for (var data : Data.values()) {
+                var rules = Workload.rules(size, 50, 5);
+                var ticks = Workload.ticks(data, 5_000, 5);
+                var out = golden(size + "-" + data + ".bin");
+                for (var t : ticks) write(out, t);  // as the benchmark uses them, before the changes below
+                var random = new Random(3);
+                for (var t : ticks) {
+                    if (random.nextInt(4) == 0) t.set(random.nextInt(7), Tick.MISSING);
+                    if (random.nextInt(4) == 0 && t.vwap != Tick.MISSING) t.last = t.vwap - t.vwap * random.nextInt(20_000) / 1_000_000;
+                }
+                for (var t : ticks) write(out, t);
+                List<String> first = null;
+                for (var version : Version.values()) {
+                    var orders = new ArrayList<String>();
+                    var engine = Workload.runner(version, size, rules, 5,
+                            (r, i, b, q, l) -> orders.add(r + " " + i + " " + b + " " + q + " " + l));
+                    var day = LocalDate.of(2026, 1, 2);
+                    engine.startDay(day);
+                    long time = Engine.nanos(day.atTime(9, 0).atZone(ZoneId.of("Europe/Stockholm")));
+                    for (var t : ticks) engine.onTick(time += 5_000_000_000L, t);
+                    if (first == null) {
+                        first = orders;
+                        out.close();
+                        if (GOLDEN != null) {
+                            Files.write(Path.of(GOLDEN, size + "-" + data + ".orders"), orders);
+                            var b = new StringBuilder();
+                            for (int i = 0; i < 50; i++) b.append(Workload.text(size, i, i % 5));
+                            Files.writeString(Path.of(GOLDEN, size + "-" + data + ".rules"), b);
+                        }
+                    }
+                    check(!orders.isEmpty() || data != Data.FIRES, "no orders");
+                    check(orders.equals(first), version + " " + size + " " + data + " differs");
+                }
+            }
+    }
+
+    private static final long NO_MATCH = Tick.MISSING + 1;
+
+    /**
+     * Rules of a few random shapes on one instrument, with some numbers that differ between rules and some that do not:
+     * evaluating them together must find the same rules and limits as interpreting each.
+     */
+    private static void batches(long seed, int instruments, int copies) throws IOException {
+        var random = new Random(seed);
+        int shapes = 3;
+        var texts = new ArrayList<String>();
+        for (int i = 0; i < instruments; i++) {
+            var own = new ArrayList<String>();
+            for (int s = 0; s < shapes; s++) {
+                String shape = rule(condition(random, 2), (random.nextBoolean() ? "buy" : "sell") + " { quantity: 1 shares, limit: " + level(random, true) + " }", "1")
+                        .replace("S0@", "S" + i + "@");
+                long same = random.nextLong();  // a bit for each number, whether all copies keep it
+                for (int c = 0; c < copies; c++) {
+                    int[] k = {0};
+                    own.add(java.util.regex.Pattern.compile("[0-9.]+(?= bps| SEK|(?<![:] 1) shares)").matcher(shape).replaceAll(m -> {
+                        if ((same >> k[0]++ & 1) == 1) return m.group();
+                        return !m.group().contains(".") ? shape.startsWith(" bps", m.end()) ? "" + (1 + random.nextInt(99)) : "" + (9_900 + random.nextInt(200))
+                                : shape.startsWith(" SEK", m.end()) ? String.format(Locale.ROOT, "%.4f", (9_900 + random.nextInt(200)) / 10_000.0)
+                                : random.nextInt(100) + "." + (1 + random.nextInt(9));
+                    }));
+                }
+            }
+            Collections.shuffle(own, random);
+            texts.addAll(own);
+        }
+        var rules = Workload.reader(instruments).read(String.join("", texts));
+        var lists = Engine.lists(rules, instruments);
+        var batches = BatchCompiler.compile(rules, lists, new Tick[0]);
+        var sample = new Tick[instruments * 10];
+        for (int i = 0; i < sample.length; i++) {
+            sample[i] = new Tick();
+            sample[i].instrument = i % instruments;
+            for (int f = 0; f < 7; f++) sample[i].set(f, 9_900 + random.nextInt(200));
+        }
+        var sampled = BatchCompiler.compile(rules, lists, sample);
+        int yes = 0, no = 0, some = 0;
+        var out = golden("batch-" + copies + ".bin");
+        for (int i = 0; i < instruments; i++) {
+            var list = lists.get(i);
+            var interpreters = list.stream().map(r -> new Interpreter(rules.get(r))).toList();
+            long[] bits = new long[(list.size() + 63) / 64], limits = new long[list.size()];
+            long[] sampledBits = new long[bits.length], sampledLimits = new long[limits.length];
+            for (int k = 0; k < 200; k++) {
+                var t = new Tick();
+                for (int f = 0; f < 7; f++) t.set(f, random.nextInt(16) == 0 ? Tick.MISSING : random.nextInt(50) == 0 ? -random.nextInt(3) : 9_900 + random.nextInt(200));
+                Arrays.fill(bits, 0);
+                Arrays.fill(sampledBits, 0);
+                for (Batch b : sampled[i]) b.evaluate(t, 100, sampledBits, sampledLimits);
+                boolean any = false;
+                for (Batch b : batches[i]) any |= b.evaluate(t, 100, bits, limits);
+                write(out, t);
+                int matches = 0;
+                for (int p = 0; p < list.size(); p++) {
+                    boolean expected = interpreters.get(p).test(t);
+                    long limit = expected ? interpreters.get(p).limit(t, 100) : NO_MATCH;
+                    if (expected) matches++;
+                    out.writeLong(limit);
+                    same("sampled", limit, (sampledBits[p >> 6] >> p & 1) == 1 ? sampledLimits[p] : NO_MATCH, seed, texts.get(list.get(p)), t);
+                    same("batched", limit, (bits[p >> 6] >> p & 1) == 1 ? limits[p] : NO_MATCH, seed, texts.get(list.get(p)), t);
+                }
+                check(any == matches > 0, "any match");
+                yes += matches;
+                no += list.size() - matches;
+                if (matches > 0 && matches < list.size()) some++;
+            }
+        }
+        out.close();
+        if (GOLDEN != null) Files.writeString(Path.of(GOLDEN, "batch-" + copies + ".txt"), String.join("", texts));
+        check(yes > (yes + no) / 10 && no > (yes + no) / 10 && some > instruments * 200 / 2, "one-sided batches: " + yes + " true, " + no + " false, " + some + " mixed");
+        System.out.println("batches of " + copies + " with seed " + seed + ": " + yes + " true, " + no + " false; " + some + " ticks with some rules true");
+    }
+
+    /** The benchmark's mixed rules: evaluated together they must send the same orders. Also writes the files that the C++ benchmark reads. */
+    private static int sent(Version version, Safety safety, long quantity, String limit, Tick t) {
+        var rules = Workload.reader(1).read(rule("last price < today.vwap", "buy { quantity: " + quantity + " shares, limit: " + limit + " }", "1"));
+        int[] orders = {0};
+        var engine = Workload.runner(version, null, rules, 1, (r, i, b, q, l) -> orders[0]++, new Tick[0], safety);
+        engine.startDay(LocalDate.of(2026, 1, 2));
+        engine.onTick(TEN, t);
+        return orders[0];
+    }
+
+    private static final long TEN = Engine.nanos(LocalDate.of(2026, 1, 2).atTime(10, 0).atZone(ZoneId.of("Europe/Stockholm")));
+
+    /** The limits that the engine keeps whatever the rules say. */
+    private static void safety() {
+        for (var v : List.of(Version.COMPILED_SHARED, Version.BATCHED)) {
+            var s = new Safety();
+            var good = tick();
+            good.last = 990_000;
+            check(sent(v, s, 500, "last price", good) == 1, "an order within the limits");
+            check(sent(v, s, 500, "5 % above last price", good) == 1 && sent(v, s, 500, "5 % below last price", good) == 1
+                    && s.badPrices() == 0, "exactly 5 % away");
+            check(sent(v, s, 500, "5.02 % above last price", good) == 0 && sent(v, s, 500, "5.0001 % below last price", good) == 0
+                    && s.badPrices() == 2, "more than 5 % away, after rounding");
+            check(sent(v, s, 10_000, "last price", good) == 1, "the largest quantity");
+            check(sent(v, s, 10_001, "last price", good) == 0 && s.badQuantities() == 1, "more than the largest quantity");
+            s.stop();
+            check(sent(v, s, 500, "last price", good) == 0, "stopped");
+            s.release();
+            check(sent(v, s, 500, "last price", good) == 1, "released");
+            var t = tick();
+            t.vwap = Safety.MAX_VALUE;
+            check(sent(v, s, 500, "last price", t) == 1 && s.badValues() == 0, "the largest value");
+            for (long impossible : new long[] {Safety.MAX_VALUE + 1, Long.MAX_VALUE}) {
+                t.vwap = impossible;
+                check(sent(v, s, 500, "last price", t) == 0, "acted on an impossible value");
+                check(t.vwap == impossible, "the caller's tick was changed");
+            }
+            check(s.badValues() == 2, "impossible values");
+            t = tick();
+            t.last = -1;
+            check(sent(v, s, 500, "last price", t) == 0 && s.badPrices() == 3, "acted on a negative price");
+            t.last = 1;
+            t.vwap = Safety.MAX_VALUE;
+            check(sent(v, s, 500, "100 % above today.vwap", t) == 0 && s.badPrices() == 4, "an enormous limit");
+
+            // Pressing the button while the orders of a tick are being sent stops the rest of them, also for later.
+            var rules = Workload.rules(Size.SMALL, 100, 1);
+            int[] orders = {0};
+            var engine = Workload.runner(v, Size.SMALL, rules, 1, (r, i, b, q, l) -> {
+                if (++orders[0] == 3) s.stop();
+            }, new Tick[0], s);
+            engine.startDay(LocalDate.of(2026, 1, 2));
+            engine.onTick(TEN, good);
+            check(orders[0] == 3, "orders after the button was pressed: " + orders[0]);
+            s.release();
+            var nothing = tick();
+            nothing.last = nothing.vwap;
+            engine.onTick(TEN + 1, nothing);
+            check(orders[0] == 3, "the stopped orders were sent on a later tick");
+        }
+        for (long[] bad : new long[][] {{0, 1}, {1, -1}, {1, 2_000_001}}) {
+            boolean thrown = false;
+            try {
+                new Safety(bad[0], bad[1]);
+            } catch (IllegalArgumentException e) {
+                thrown = true;
+            }
+            check(thrown, "accepted impossible limits");
+        }
+    }
+
+    /** Damaged ticks with the limits on and the button pressed for a while. The C++ engine must send the same orders. */
+    private static void damaged() throws IOException {
+        for (int[] n : new int[][] {{100, 1}, {10_000, 100}}) {
+            String name = "SAFE-" + n[0] + "x" + n[1];
+            var rules = Workload.reader(n[1]).read(Workload.mixedTexts(n[0], n[1], false));
+            var ticks = Workload.mixedTicks(4096, n[1]);
+            var random = new Random(17);
+            long[] odd = {Tick.MISSING, 0, -1, Long.MAX_VALUE, -Long.MAX_VALUE, Safety.MAX_VALUE, Safety.MAX_VALUE + 1, -Safety.MAX_VALUE,
+                    900_000, 1_100_000};
+            for (var t : ticks) if (random.nextInt(3) == 0) t.set(random.nextInt(7), odd[random.nextInt(odd.length)]);
+            try (var out = golden(name + ".bin")) {
+                for (var t : ticks) write(out, t);
+            }
+            List<String> first = null;
+            for (var version : List.of(Version.INTERPRETED, Version.COMPILED, Version.COMPILED_SHARED, Version.HANDWRITTEN, Version.BATCHED,
+                    Version.BATCHED_SAMPLED)) {
+                var orders = new ArrayList<String>();
+                var safety = new Safety();
+                var engine = Workload.runner(version, null, rules, n[1], (r, i, b, q, l) -> orders.add(r + " " + i + " " + b + " " + q + " " + l),
+                        ticks, safety);
+                engine.startDay(LocalDate.of(2026, 1, 2));
+                long time = TEN;
+                for (int i = 0; i < ticks.length; i++) {
+                    if (i == 2_000) safety.stop();
+                    if (i == 2_500) safety.release();
+                    int before = orders.size();
+                    engine.onTick(time += 100_000_000, ticks[i]);
+                    check(!safety.stopped() || orders.size() == before, "an order while stopped");
+                }
+                orders.add("refused " + safety.badValues() + " " + safety.badPrices());
+                if (first == null) {
+                    first = orders;
+                    if (GOLDEN != null) Files.write(Path.of(GOLDEN, name + ".orders"), orders);
+                    System.out.println(name + ": " + (orders.size() - 1) + " orders, " + orders.getLast());
+                }
+                check(orders.size() > 1 && safety.badValues() > 0 && safety.badPrices() > 0 && orders.equals(first), version + " " + name + " differs");
+            }
+        }
+    }
+
+    private static void mixed() throws IOException {
+        for (int[] n : new int[][] {{100, 1}, {10_000, 1}, {10_000, 100}}) {
+            String name = "MIXED-" + n[0] + "x" + n[1], text = Workload.mixedTexts(n[0], n[1], false);
+            List<Rule> rules;
+            var ticks = Workload.mixedTicks(4096, n[1]);
+            if (GOLDEN != null) {
+                Files.writeString(Path.of(GOLDEN, name + ".rules"), text);
+                Files.writeString(Path.of(GOLDEN, name + ".reversed.rules"), Workload.mixedTexts(n[0], n[1], true));
+            }
+            try (var out = golden(name + ".numbers.bin")) {
+                for (var r : Workload.mixedNumbers(n[0]))
+                    for (long v : new long[] {r.shape(), r.below(), r.above(), r.price(), r.spread(), r.position(), r.volume()}) out.writeLong(v);
+            }
+            try (var out = golden(name + ".sample.bin")) {
+                for (var t : Workload.mixedSample(n[1])) write(out, t);
+            }
+            try (var out = golden(name + ".bin")) {
+                for (var t : ticks) write(out, t);
+            }
+            List<String> first = null;
+            for (boolean reversed : new boolean[] {false, true}) {
+                rules = Workload.reader(n[1]).read(Workload.mixedTexts(n[0], n[1], reversed));
+                for (var version : List.of(Version.INTERPRETED, Version.COMPILED_SHARED, Version.HANDWRITTEN, Version.BATCHED, Version.BATCHED_SAMPLED)) {
+                    var orders = new ArrayList<String>();
+                    var engine = Workload.runner(version, null, rules, n[1], (r, i, b, q, l) -> orders.add(r + " " + i + " " + b + " " + q + " " + l),
+                            Workload.mixedSample(n[1]));
+                    engine.startDay(LocalDate.of(2026, 1, 2));
+                    long time = Engine.nanos(LocalDate.of(2026, 1, 2).atTime(9, 0).atZone(ZoneId.of("Europe/Stockholm")));
+                    for (var t : ticks) engine.onTick(time += 100_000_000, t);
+                    if (first == null) {
+                        first = orders;
+                        if (GOLDEN != null) Files.write(Path.of(GOLDEN, name + ".orders"), orders);
+                        System.out.println(name + ": " + orders.size() + " orders on 4096 ticks");
+                    }
+                    check(!orders.isEmpty() && orders.equals(first), version + " " + name + (reversed ? " reversed" : "") + " differs");
+                }
+                var random = new Random(5);
+                var interpreted = Workload.evaluators(Version.INTERPRETED, null, rules);
+                var handwritten = Workload.evaluators(Version.HANDWRITTEN, null, rules);
+                for (int i = 0; i < 100_000; i++) {  // with a missing value
+                    var t = new Tick();
+                    for (int f = 0; f < 7; f++) t.set(f, ticks[i % ticks.length].get(f));
+                    t.set(random.nextInt(7), Tick.MISSING);
+                    int r = i % n[0];
+                    boolean match = interpreted[r].test(t);
+                    check(match == handwritten[r].test(t) && interpreted[r].limit(t, 100) == handwritten[r].limit(t, 100),
+                            "HANDWRITTEN " + name + " differs on tick " + i + " without a value, rule " + r);
+                }
+            }
+        }
+    }
+
+    public static void main(String[] a) throws IOException {
+        semantics();
+        errors();
+        rounding();
+        counting();
+        workload();
+        sharing();
+        fuzz(a.length > 0 ? Long.parseLong(a[0]) : 7);
+        long seed = a.length > 0 ? Long.parseLong(a[0]) : 7;
+        check(24 <= BatchCompiler.LINEAR_UP_TO && 150 > BatchCompiler.LINEAR_UP_TO, "batches for both ways of searching");
+        batches(seed, 150, 24);
+        batches(seed, 24, 150);
+        safety();
+        damaged();
+        mixed();
+        System.out.println(checks + " checks passed");
+    }
+}

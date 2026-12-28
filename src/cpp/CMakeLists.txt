@@ -1,0 +1,93 @@
+cmake_minimum_required(VERSION 3.24)
+project(traderules CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# brew install antlr antlr4-cpp-runtime, and wasmtime for the versions in WebAssembly
+find_package(antlr4-runtime REQUIRED)
+file(GLOB ANTLR_JAR /opt/homebrew/opt/antlr/antlr-*-complete.jar /usr/local/opt/antlr/antlr-*-complete.jar)
+
+# The folders follow the namespace, and headers are included by their full path.
+set(NAMESPACE org/limitless/traderules)
+
+set(GRAMMAR ${CMAKE_SOURCE_DIR}/../grammar/TradeRulesPerf.g4)
+set(GEN ${CMAKE_BINARY_DIR}/generated)
+file(MAKE_DIRECTORY ${GEN})
+add_custom_command(
+  OUTPUT ${GEN}/TradeRulesPerfLexer.cpp ${GEN}/TradeRulesPerfParser.cpp
+  COMMAND ${CMAKE_COMMAND} -E copy ${GRAMMAR} ${GEN}
+  COMMAND java -jar ${ANTLR_JAR} -Werror -Dlanguage=Cpp -no-listener -package org::limitless::traderules::grammar TradeRulesPerf.g4
+  WORKING_DIRECTORY ${GEN}
+  DEPENDS ${GRAMMAR})
+
+# The engine, the native rules and the interpreter, which need nothing from the other folders.
+add_library(rules STATIC main/${NAMESPACE}/reader.cpp main/${NAMESPACE}/generated.cpp main/${NAMESPACE}/native_batch.cpp
+            main/${NAMESPACE}/interpreter.cpp
+            ${GEN}/TradeRulesPerfLexer.cpp ${GEN}/TradeRulesPerfParser.cpp)
+target_include_directories(rules PUBLIC main)
+target_include_directories(rules SYSTEM PRIVATE ${GEN} ${ANTLR4_INCLUDE_DIR})
+target_link_libraries(rules PRIVATE antlr4_shared)
+target_compile_options(rules PUBLIC -Wall -Wextra)
+target_compile_definitions(rules PUBLIC TRADERULES_CXX="${CMAKE_CXX_COMPILER}")
+
+# For the replay: finds memory faults and overflow, also in the generated code. Much slower.
+option(CHECKED "Stop at memory faults and undefined behaviour" OFF)
+if(CHECKED)
+  target_compile_definitions(rules PUBLIC TRADERULES_CHECKED _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
+  target_compile_options(rules PUBLIC -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
+  target_link_options(rules PUBLIC -fsanitize=address,undefined)
+endif()
+
+# The tests also check the benchmark's rules, ticks and handwritten versions.
+add_executable(rules_test test/${NAMESPACE}/test.cpp)
+target_include_directories(rules_test PRIVATE test bench)
+target_link_libraries(rules_test rules)
+add_executable(replay test/${NAMESPACE}/replay.cpp)
+target_include_directories(replay PRIVATE test)
+target_link_libraries(replay rules)
+add_executable(rules_bench bench/${NAMESPACE}/bench.cpp)
+target_include_directories(rules_bench PRIVATE bench)
+target_link_libraries(rules_bench rules)
+
+enable_testing()
+foreach(group 1 2 3 4)
+  add_test(NAME rules${group} COMMAND rules_test ${CMAKE_SOURCE_DIR}/../../build/golden ${group})
+endforeach()
+
+# Simulated days with the benchmark's rules and with random ones, in small and large batches.
+set(RULES ${CMAKE_SOURCE_DIR}/../../build/golden)
+add_test(NAME replay-mixed-100 COMMAND replay ${RULES}/MIXED-10000x100.rules)
+add_test(NAME replay-mixed-1 COMMAND replay ${RULES}/MIXED-10000x1.rules --instruments 1 --per-day 500)
+add_test(NAME replay-random-small COMMAND replay ${RULES}/batch-24.txt --instruments 150 --price 10000)
+add_test(NAME replay-random-large COMMAND replay ${RULES}/batch-150.txt --instruments 24 --price 10000 --per-day 5000)
+
+# The versions in WebAssembly, only for comparison.
+find_library(WASMTIME wasmtime)
+find_path(WASMTIME_INCLUDE wasmtime.h)
+if(WASMTIME AND WASMTIME_INCLUDE)
+  set(WASM_FOUND ON)
+else()
+  set(WASM_FOUND OFF)
+endif()
+option(WASM "Build the versions in WebAssembly, which need wasmtime" ${WASM_FOUND})
+if(WASM)
+  if(NOT WASM_FOUND)
+    message(FATAL_ERROR "WASM needs wasmtime")
+  endif()
+  add_library(wasm_rules STATIC wasm/${NAMESPACE}/wasm.cpp wasm/${NAMESPACE}/batch.cpp)
+  target_include_directories(wasm_rules PUBLIC wasm)
+  target_include_directories(wasm_rules SYSTEM PUBLIC ${WASMTIME_INCLUDE})
+  target_link_libraries(wasm_rules PUBLIC rules ${WASMTIME})
+  add_executable(wasm_test wasm/${NAMESPACE}/test.cpp)
+  target_include_directories(wasm_test PRIVATE bench test)
+  target_link_libraries(wasm_test wasm_rules)
+  add_executable(wasm_bench bench/${NAMESPACE}/wasm_bench.cpp)
+  target_include_directories(wasm_bench PRIVATE bench)
+  target_link_libraries(wasm_bench wasm_rules)
+  foreach(group 1 2 3)
+    add_test(NAME wasm${group} COMMAND wasm_test ${RULES} ${group})
+  endforeach()
+endif()

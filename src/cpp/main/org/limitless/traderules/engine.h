@@ -1,0 +1,137 @@
+#pragma once
+
+#include <bit>
+#include <cstdlib>
+#include <ctime>
+
+#include "org/limitless/traderules/evaluator.h"
+#include "org/limitless/traderules/safety.h"
+
+namespace org::limitless::traderules {
+
+inline int64_t localNanos(int year, int month, int day, int minute, const std::string& zone) {
+    setenv("TZ", zone.c_str(), 1);
+    tzset();
+    std::tm t{};
+    t.tm_year = year - 1900;
+    t.tm_mon = month - 1;
+    t.tm_mday = day;
+    t.tm_hour = minute / 60;
+    t.tm_min = minute % 60;
+    t.tm_isdst = -1;
+    return int64_t(std::mktime(&t)) * 1'000'000'000;
+}
+
+/// An Evaluator leaves the matches in a list, so their orders are sent in a second pass. Versions that answer for one rule at
+/// a time, such as the interpreter, need no list.
+///
+/// Runs the rules of each instrument on its ticks, with the same checks per rule as the Java engine. The safety limits are
+/// optional, as the benchmarks have none.
+template <class Versions, class Sink>
+class Engine {
+    struct Active {
+        int64_t from, to, earliest, spacing, quantity;
+        int sent, daily, id;
+        bool buy, ready;
+    };
+    const std::vector<Rule>& rules;
+    Versions& evaluator;
+    Sink& sink;
+    Safety* safety;
+    std::vector<std::vector<Active>> byInstrument;
+    std::vector<std::pair<int64_t, int64_t>> open;  // the earliest start and the latest end of an instrument's windows
+
+    /// A refused order does not count as sent, so the rule may try again on the next tick.
+    void send(Active& a, int64_t time, int instrument, int64_t limit, const Tick& t) {
+        if (safety && (safety->stopped.load(std::memory_order_relaxed) || !safety->allows(a.quantity, limit, t))) return;
+        a.sent++;
+        a.earliest = time + a.spacing;
+        sink.order(a.id, instrument, a.buy, a.quantity, limit);
+    }
+
+public:
+    Engine(const std::vector<Rule>& rules, const RuleLists& lists, Versions& evaluator, Sink& sink, Safety* safety = nullptr)
+        : rules(rules), evaluator(evaluator), sink(sink), safety(safety) {
+        for (auto& list : lists) {
+            auto& actives = byInstrument.emplace_back();
+            for (int i : list)
+                actives.push_back({0, 0, 0, rules[i].spacingNanos, rules[i].quantity, 0, rules[i].daily, i, rules[i].buy, false});
+        }
+    }
+
+    /// Sets the day's windows and clears the counts. Called before the open, not per tick.
+    void startDay(int year, int month, int day) {
+        std::map<std::pair<std::string, int>, int64_t> known;
+        auto at = [&](const Rule& r, int minute) {
+            auto [found, added] = known.try_emplace({r.zone, minute});
+            if (added) found->second = localNanos(year, month, day, minute, r.zone);
+            return found->second;
+        };
+        open.clear();
+        for (auto& actives : byInstrument) {
+            auto& [from, to] = open.emplace_back(std::numeric_limits<int64_t>::max(), MISSING);
+            for (Active& a : actives) {
+                a.from = at(rules[a.id], rules[a.id].fromMinute);
+                a.to = at(rules[a.id], rules[a.id].toMinute);
+                a.earliest = MISSING;
+                a.sent = 0;
+                from = std::min(from, a.from);
+                to = std::max(to, a.to);
+            }
+        }
+    }
+
+    /// The window includes its start and excludes its end. The time is the tick's own.
+    void onTick(int64_t time, int instrument, const Tick& t) {
+        if (!safety) return evaluate(time, instrument, t);
+        if (!safety->stopped.load(std::memory_order_relaxed)) evaluate(time, instrument, safety->clean(t));
+    }
+
+private:
+    void evaluate(int64_t time, int instrument, const Tick& t) {
+        auto& actives = byInstrument[instrument];
+        if constexpr (AnswersWithBits<Versions>) {
+            // Windows, daily counts and spacing are checked only for the rules whose condition is true.
+            if (time < open[instrument].first || time >= open[instrument].second || !evaluator.evaluate(instrument, t)) return;
+            uint64_t* words = evaluator.bits();
+            const int64_t* limits = evaluator.limits();
+            for (size_t w = 0; w * 64 < actives.size(); w++) {
+                uint64_t bits = words[w];
+                if (!bits) continue;
+                words[w] = 0;
+                for (; bits; bits &= bits - 1) {
+                    size_t i = w * 64 + size_t(std::countr_zero(bits));
+                    if (i >= actives.size()) [[unlikely]]
+                        throw std::runtime_error("match for a rule that does not exist");
+                    Active& a = actives[i];
+                    if (a.sent >= a.daily || time < a.from || time >= a.to || time < a.earliest) continue;
+                    if (int64_t limit = limits[i]; limit != MISSING) send(a, time, instrument, limit, t);
+                }
+            }
+        } else if constexpr (!std::is_base_of_v<Evaluator, Versions>) {
+            for (size_t i = 0; i < actives.size(); i++) {
+                Active& a = actives[i];
+                if (a.sent >= a.daily || time < a.from || time >= a.to || time < a.earliest) continue;
+                if (!evaluator.test(instrument, i, t)) continue;
+                if (int64_t limit = evaluator.limit(instrument, i, t); limit != MISSING) send(a, time, instrument, limit, t);
+            }
+            return;
+        } else {
+            bool any = false;
+            for (Active& a : actives) {
+                a.ready = a.sent < a.daily && time >= a.from && time < a.to && time >= a.earliest;
+                any |= a.ready;
+            }
+            if (!any) return;
+            const Match* m;
+            for (int n = evaluator.evaluate(instrument, t, m); n > 0; n--, m++) {
+                Active& a = actives[size_t(m->index)];
+                if (!a.ready || m->limit == MISSING) continue;
+                a.ready = false;  // faulty code may report a rule twice
+                send(a, time, instrument, m->limit, t);
+            }
+        }
+    }
+};
+
+}  // namespace org::limitless::traderules

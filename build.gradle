@@ -1,0 +1,67 @@
+plugins {
+    id 'java'
+    id 'antlr'
+}
+
+repositories { mavenCentral() }
+
+sourceSets {
+    main {
+        antlr.srcDirs = ['src/grammar']  // the C++ version uses the same grammar
+        java.srcDirs = ['src/java/main', tasks.named('generateGrammarSource')]
+    }
+    jmh {
+        java.srcDirs = ['src/java/jmh']
+        compileClasspath += main.output
+        runtimeClasspath += main.output
+    }
+    // The tests also check the benchmarks' rules, ticks and handwritten versions.
+    test {
+        java.srcDirs = ['src/java/test']
+        compileClasspath += jmh.output
+        runtimeClasspath += jmh.output
+    }
+}
+
+configurations {
+    jmhImplementation.extendsFrom implementation
+}
+
+dependencies {
+    antlr 'org.antlr:antlr4:4.13.2'
+    implementation 'org.antlr:antlr4-runtime:4.13.2'
+    jmhImplementation 'org.openjdk.jmh:jmh-core:1.37'
+    jmhAnnotationProcessor 'org.openjdk.jmh:jmh-generator-annprocess:1.37'
+}
+
+generateGrammarSource {
+    arguments += ['-Werror', '-no-listener', '-package', 'org.limitless.traderules']
+    outputDirectory = file("${layout.buildDirectory.get().asFile}/generated-src/antlr/main/org/limitless/traderules")
+}
+
+tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['-Xlint:all,-serial,-processing'] }
+
+// The tests are a plain main class, so there is no test framework to fetch.
+tasks.named('test') { enabled = false }
+// gradle rulesTest -Pseed=123 fuzzes other cases; without it they are always the same.
+def rulesTest = tasks.register('rulesTest', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.limitless.traderules.RulesTest'
+    enableAssertions = true
+    if (project.hasProperty('seed')) args project.property('seed')
+    // The C++ version is tested against these files.
+    def golden = layout.buildDirectory.dir('golden').get().asFile
+    systemProperty 'golden', golden
+    doFirst { golden.mkdirs() }
+}
+tasks.named('check') { dependsOn rulesTest }
+
+// gradle jmh -Pargs="Scale -f 3"
+tasks.register('jmh', JavaExec) {
+    dependsOn rulesTest
+    classpath = sourceSets.jmh.runtimeClasspath
+    mainClass = 'org.openjdk.jmh.Main'
+    args((findProperty('args') ?: '').tokenize())
+    args '-rf', 'json', '-rff', "${layout.buildDirectory.get().asFile}/jmh.json", '-foe', 'true'
+    doFirst { layout.buildDirectory.get().asFile.mkdirs() }
+}

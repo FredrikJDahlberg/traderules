@@ -1,0 +1,154 @@
+#include "org/limitless/traderules/checks.h"
+#include "org/limitless/traderules/feed.h"
+
+/// Tests the engine, the interpreter, the handwritten rules and the generated C++.
+using namespace org::limitless::traderules;
+using namespace org::limitless::traderules::checks;
+
+static void invalid() {
+    auto texts = lines(slurp("invalid.txt"));
+    check(texts.size() >= 12, "too few invalid rules");
+    for (auto& t : texts) {
+        bool rejected = false;
+        try {
+            readRules(t, workload::names(1), "SEK");
+        } catch (const RuleError&) {
+            rejected = true;
+        }
+        check(rejected, "accepted: " + t);
+    }
+}
+
+static void handwritten() {
+    for (auto [count, instruments] : {std::pair{100, 1}, {10'000, 1}, {10'000, 100}}) {
+        std::string name = "MIXED-" + std::to_string(count) + "x" + std::to_string(instruments), end = ".rules";
+        auto rules = readRules(slurp(name + end), workload::names(instruments), "SEK");
+        auto lists = listsOf(rules, instruments);
+        auto v = longs(name + ".bin");
+        auto numbers = workload::numbersFrom(folder + "/" + name + ".numbers.bin");
+        Interpreted interpreted(rules, lists, 100);
+        HandwrittenMixed handwritten(numbers, lists, 100);
+        for (size_t k = 0; k < 100'000; k++) {  // with a missing value
+            Tick t = tick(&v[k % 4'096 * 7]);
+            t.field(int(k / 3 % 7)) = MISSING;
+            int instrument = int(k % size_t(instruments));
+            size_t i = k / size_t(instruments) % lists[instrument].size();
+            check(interpreted.test(instrument, i, t) == handwritten.test(instrument, i, t) &&
+                      interpreted.limit(instrument, i, t) == handwritten.limit(instrument, i, t),
+                  "HANDWRITTEN " + name + end + ": differs on tick " + std::to_string(k) + " without a value");
+        }
+    }
+}
+
+/// The limits that the engine keeps whatever the rules say.
+static void safety() {
+    auto rules = readRules(workload::text("SMALL", 0, 0), workload::names(1), "SEK");
+    auto lists = listsOf(rules, 1);
+    Interpreted e(rules, lists, 100);
+    int64_t time = localNanos(2026, 1, 2, 10 * 60, "Europe/Stockholm");
+    Tick good;
+    good.last = 990'000;
+    good.vwap = 1'000'000;
+    auto sent = [&](Safety& s, const Tick& t, int64_t limitOffset = 0) {
+        rules[0].limit.value = SCALE + limitOffset;
+        Interpreted changed(rules, lists, 100);
+        Orders orders;
+        Engine engine(rules, lists, changed, orders, &s);
+        engine.startDay(2026, 1, 2);
+        engine.onTick(time, 0, t);
+        return orders.list.size();
+    };
+    {
+        Safety s;
+        check(sent(s, good) == 1, "an order within the limits");
+        check(sent(s, good, 50'000) == 1 && sent(s, good, -50'000) == 1 && s.badPrices == 0, "exactly 5 % away");
+        check(sent(s, good, 50'200) == 0 && sent(s, good, -50'001) == 0 && s.badPrices == 2, "more than 5 % away, after rounding");
+        s.stopped = true;
+        check(sent(s, good) == 0, "stopped");
+        s.stopped = false;
+        s.maxQuantity = 500;
+        check(sent(s, good) == 1, "the largest quantity");
+        s.maxQuantity = 499;
+        check(sent(s, good) == 0 && s.badQuantities == 1, "more than the largest quantity");
+    }
+    Safety s;
+    Tick t = good;
+    t.vwap = Safety::MAX_VALUE;
+    check(sent(s, t) == 1 && s.badValues == 0, "the largest value");
+    for (int64_t v : {Safety::MAX_VALUE + 1, std::numeric_limits<int64_t>::max()}) {
+        t.vwap = v;
+        check(sent(s, t) == 0, "acted on an impossible value");
+    }
+    check(s.badValues == 2, "impossible values");
+    t = good;
+    t.last = -1;
+    check(sent(s, t) == 0 && s.badPrices == 1, "acted on a negative price");
+
+    // Pressing the button while the orders of a tick are being sent stops the rest of them.
+    auto many = readRules(workload::texts("SMALL", 10, 1), workload::names(1), "SEK");
+    auto all = listsOf(many, 1);
+    Interpreted ten(many, all, 100);
+    struct Presser {
+        Safety& safety;
+        int orders = 0;
+        void order(int, int, bool, int64_t, int64_t) { safety.stopped = ++orders == 3; }
+    } presser{s};
+    Engine engine(many, all, ten, presser, &s);
+    engine.startDay(2026, 1, 2);
+    engine.onTick(time, 0, good);
+    check(presser.orders == 3, "orders after the button was pressed: " + std::to_string(presser.orders));
+}
+
+/// Ticks written to a file must come back unchanged.
+static void feeds() {
+    const int64_t most = std::numeric_limits<int64_t>::max();
+    std::stringstream file;
+    feed::header(file);
+    std::vector<feed::Event> events;
+    for (int64_t v : {int64_t(0), int64_t(1), int64_t(-1), int64_t(-10'001), int64_t(1'000'500), most, -most, MISSING})
+        events.push_back({1'774'771'200'000'000'000 + int64_t(events.size()), int(events.size() % 2), {v, 1, 2, v, v, v, v}});
+    for (auto& e : events) feed::write(file, e, e.instrument ? "B" : "A");
+    std::map<std::string, int> names;
+    auto back = feed::read(file, names);
+    check(back.size() == events.size() && names.size() == 2, "the number of ticks");
+    for (size_t i = 0; i < events.size(); i++)
+        for (int f = 0; f < FIELD_COUNT; f++)
+            check(back[i].time == events[i].time && back[i].instrument == events[i].instrument &&
+                      back[i].tick.field(f) == events[i].tick.field(f),
+                  "a tick changed in the file");
+    std::istringstream few("last,ask,bid,time,instrument\n1.00005,2,1.5,2026-03-27T08:00:00Z,A\n");
+    auto e = feed::read(few, names).at(0).tick;
+    check(e.last == 10'001 && e.spread == 5'000 && e.volume == MISSING, "a file with few columns");
+    for (std::string bad : {"x,,,2026-03-27T08:00:00Z,A", "1,,,2026-03-27T08:00:00,A", "1,2026-03-27T08:00:00Z,A",
+                            ".,,,2026-03-27T08:00:00Z,A", "99999999999999999999,,,2026-03-27T08:00:00Z,A"}) {
+        std::istringstream in("last,ask,bid,time,instrument\n" + bad + "\n");
+        bool thrown = false;
+        try {
+            feed::read(in, names);
+        } catch (const std::runtime_error&) {
+            thrown = true;
+        }
+        check(thrown, "accepted the line " + bad);
+    }
+}
+
+/// Without a group, runs all of them. The groups do not depend on each other, so they can run at the same time.
+int main(int argc, char** argv) {
+    return run(argc, argv, [](int group) {
+        using workload::with;
+        const std::vector<std::string> some = {"INTERPRETED", "NATIVE_SHARED", "NATIVE_BATCHED"};
+        if (group == 0 || group == 1) {
+            counting(with, some);
+            invalid();
+            safety();
+            feeds();
+            handwritten();
+            sameWorkload(with, workload::VERSIONS);
+            mixed(with, workload::VERSIONS);
+            damaged(with, workload::VERSIONS);
+        }
+        if (group == 0 || group == 2) fuzz(with, some);
+        if (group == 0 || group == 3) batches<NativeBatched>("NATIVE_BATCHED", 150, 24);
+        if (group == 0 || group == 4) batches<NativeBatched>("NATIVE_BATCHED", 24, 150);
+    });
+}

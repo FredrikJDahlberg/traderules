@@ -1,0 +1,146 @@
+package org.limitless.traderules;
+
+import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.net.URI;
+import java.util.*;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import javax.tools.*;
+import org.limitless.traderules.Rule.*;
+
+/**
+ * Generates Java classes from rules and compiles them in memory: one class per rule with its numbers in the code,
+ * or, when shared, one class for all rules that differ only in their numbers, with the numbers in fields.
+ *
+ * "not" is pushed down to the comparisons, and every comparison also requires its values to be present.
+ * The result is true exactly when three-valued logic gives true, with plain boolean code.
+ */
+public final class RuleCompiler {
+    private static final int PER_FILE = 250;
+
+    /** The numbers of the rule being generated, or null to write them into the code. */
+    private final List<Long> numbers;
+
+    private RuleCompiler(boolean shared) { numbers = shared ? new ArrayList<>() : null; }
+
+    public static Evaluator[] compile(List<Rule> rules, boolean shared) {
+        var shapes = new LinkedHashMap<String, Integer>();
+        int[] shape = new int[rules.size()];
+        long[][] numbers = new long[rules.size()][];
+        for (int i = 0; i < shape.length; i++) {
+            var c = new RuleCompiler(shared);
+            String body = c.body(rules.get(i));
+            shape[i] = shapes.computeIfAbsent(shared ? body : i + body, k -> shapes.size());
+            numbers[i] = shared ? c.numbers.stream().mapToLong(Long::longValue).toArray() : new long[0];
+        }
+        var bodies = shapes.keySet().stream().map(b -> b.substring(b.indexOf(' '))).toList();
+        var code = new ArrayList<String>();
+        for (int i = 0; i < bodies.size(); i++) code.add("    public NAME(long[] n) {" + assignments(numbers, shape, i) + " }\n" + bodies.get(i));
+        var classes = load("R", code);
+        var result = new Evaluator[rules.size()];
+        try {
+            for (int i = 0; i < result.length; i++)
+                result[i] = (Evaluator) classes.get(shape[i]).getConstructor(long[].class).newInstance((Object) numbers[i]);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        return result;
+    }
+
+    /** Compiles class bodies, in which NAME stands for the class's name, and loads them. Prefix R gives rules, B batches. */
+    static List<Class<?>> load(String prefix, List<String> bodies) {
+        String type = prefix.equals("R") ? "implements Evaluator" : "extends Batch";
+        var sources = new ArrayList<JavaFileObject>();
+        for (int f = 0; f * PER_FILE < bodies.size(); f++) {
+            var s = new StringBuilder("package org.limitless.traderules.generated;\nimport org.limitless.traderules.*;\npublic final class G").append(f).append(" {\n");
+            for (int i = f * PER_FILE; i < Math.min(bodies.size(), (f + 1) * PER_FILE); i++)
+                s.append("  public static final class ").append(prefix).append(i).append(' ').append(type).append(" {\n")
+                        .append(bodies.get(i).replace("NAME", prefix + i)).append("  }\n");
+            String text = s.append("}\n").toString();
+            sources.add(new SimpleJavaFileObject(URI.create("string:///org/limitless/traderules/generated/G" + f + ".java"), JavaFileObject.Kind.SOURCE) {
+                @Override public CharSequence getCharContent(boolean b) { return text; }
+            });
+        }
+        var classes = new HashMap<String, ByteArrayOutputStream>();
+        var javac = ToolProvider.getSystemJavaCompiler();
+        var problems = new DiagnosticCollector<JavaFileObject>();
+        var files = new ForwardingJavaFileManager<JavaFileManager>(javac.getStandardFileManager(problems, null, null)) {
+            @Override public JavaFileObject getJavaFileForOutput(Location l, String name, JavaFileObject.Kind k, FileObject sibling) {
+                return new SimpleJavaFileObject(URI.create("mem:///" + name.replace('.', '/') + ".class"), k) {
+                    @Override public OutputStream openOutputStream() {
+                        var out = new ByteArrayOutputStream();
+                        classes.put(name, out);
+                        return out;
+                    }
+                };
+            }
+        };
+        var options = List.of("-proc:none", "-classpath", System.getProperty("java.class.path"));
+        if (!javac.getTask(null, files, problems, options, null, sources).call())
+            throw new IllegalStateException("generated code does not compile: " + problems.getDiagnostics());
+        var loader = new ClassLoader(RuleCompiler.class.getClassLoader()) {
+            @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+                var b = classes.get(name);
+                if (b == null) throw new ClassNotFoundException(name);
+                return defineClass(name, b.toByteArray(), 0, b.size());
+            }
+        };
+        var result = new ArrayList<Class<?>>();
+        try {
+            for (int i = 0; i < bodies.size(); i++) result.add(loader.loadClass("org.limitless.traderules.generated.G" + i / PER_FILE + "$" + prefix + i));
+        } catch (ClassNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+        return result;
+    }
+
+    private static String assignments(long[][] numbers, int[] shape, int s) {
+        int rule = 0;
+        while (shape[rule] != s) rule++;
+        var b = new StringBuilder();
+        for (int k = 0; k < numbers[rule].length; k++) b.append(" n").append(k).append(" = n[").append(k).append("];");
+        return b.toString();
+    }
+
+    private String body(Rule r) {
+        Operand l = r.limit();
+        String code = "    public boolean test(Tick t) {\n      return " + code(r.when(), false) + ";\n    }\n"
+                + "    public long limit(Tick t, long tickSize) {\n"
+                + "      return " + present(l).findFirst().orElseThrow() + " ? Evaluator.round(" + value(l) + ", tickSize, " + r.buy()
+                + ") : Tick.MISSING;\n    }\n";
+        for (int k = 0; numbers != null && k < numbers.size(); k++) code = "    private final long n" + k + ";\n" + code;
+        return code;
+    }
+
+    private String number(long v) {
+        if (numbers == null || v == Rule.SCALE) return v + "L";
+        numbers.add(v);
+        return "n" + (numbers.size() - 1);
+    }
+
+    private String code(Cond c, boolean negated) {
+        return switch (c) {
+            case Not n -> code(n.part(), !negated);
+            case Or o -> join(o.parts(), negated, negated ? " && " : " || ");
+            case And a -> join(a.parts(), negated, negated ? " || " : " && ");
+            case Cmp k -> {
+                String test = value(k.left()) + " " + k.op().java + " " + value(k.right());
+                yield Stream.concat(Stream.of(k.left(), k.right()).flatMap(RuleCompiler::present).distinct(),
+                        Stream.of(negated ? "!(" + test + ")" : test)).collect(Collectors.joining(" && ", "(", ")"));
+            }
+        };
+    }
+
+    private String join(Cond[] parts, boolean negated, String operator) {
+        return Arrays.stream(parts).map(p -> code(p, negated)).collect(Collectors.joining(operator, "(", ")"));
+    }
+
+    private static Stream<String> present(Operand o) {
+        return o.field() == Rule.CONSTANT ? Stream.empty() : Stream.of("t." + Tick.FIELDS[o.field()] + " != Tick.MISSING");
+    }
+
+    private String value(Operand o) {
+        return o.field() == Rule.CONSTANT ? number(o.value()) : "t." + Tick.FIELDS[o.field()] + " * " + number(o.value());
+    }
+}
