@@ -75,7 +75,7 @@ GitHub runs all Java and C++ tests and the checked replays on Linux after every 
 | `HANDWRITTEN` | What a developer would write, in native C++. |
 | `WASM_BATCHED` | As Java's `BATCHED`, with one call into the sandbox per tick. |
 | `WASM_BATCHED_SAMPLED` | As Java's `BATCHED_SAMPLED`. |
-| `NATIVE_SHARED` | As `WASM_SHARED`, but translated to C++, compiled with `clang++ -O3` and loaded into the engine's process. The difference between the two is what WebAssembly costs. Nothing isolates its code from the engine. |
+| `NATIVE_SHARED` | As `WASM_SHARED`, but translated to C++, compiled with `clang++ -O3` and loaded into the engine's process. It also writes numbers that all rules of a shape share into the code, and compares them once for all rules when there are at least eight in a row. Nothing isolates its code from the engine. |
 | `NATIVE_BATCHED` | As `WASM_BATCHED`, with the same batches and sorting (`plan.h`), but in generated C++. |
 | `NATIVE_BATCHED_SAMPLED` | As `WASM_BATCHED_SAMPLED`, in generated C++. |
 

@@ -2,9 +2,9 @@
 
 Dec 28, 2026 · Fredrik Dahlberg
 
-Writing rules in the rule language costs little if they are compiled to Java or native C++. With 10,000 varied rules on one instrument, compiled Java takes 4 % longer per tick at p50 than handwritten Java, and generated C++ 3 % longer than handwritten C++. WebAssembly takes almost 4 times as long as handwritten C++, unless the rules are batched.
+Writing rules in the rule language costs little if they are compiled to Java or native C++. With 10,000 varied rules on one instrument, compiled Java takes 4 % longer per tick at p50 than handwritten Java, and generated C++ 11 % longer than handwritten C++. WebAssembly takes about 4 times as long as handwritten C++, unless the rules are batched.
 
-All rules of an instrument should be evaluated together, in one batch per tick. With 10,000 varied rules on one instrument, this cuts a tick in Java from 116 to 7.3 µs at p50, in WebAssembly from 316 to 9.1 µs and in generated native C++ from 85 to 6.3 µs. In Java it was slower than shared classes only when all rules fired on the same tick. Cases between a few and all were not measured.
+All rules of an instrument should be evaluated together, in one batch per tick. With 10,000 varied rules on one instrument, this cuts a tick in Java from 116 to 7.3 µs at p50, in WebAssembly from 316 to 9.1 µs and in generated native C++ from 86 to 6.1 µs. In Java it was slower than shared classes only when all rules fired on the same tick. Cases between a few and all were not measured.
 
 Without batching, compiled rules should share one class if they differ only in their numbers. With 10,000 rules on one instrument, a tick then takes 26 µs at p50, against 1,511 µs with one class per rule and 1,880 µs interpreted. A C++ engine that runs the rules as WebAssembly in a sandbox takes 28 µs.
 
@@ -131,7 +131,14 @@ Faulty rule code cannot write to the engine’s memory, because the sandbox has 
 
 ## Generated native C++
 
-With 100 or more small or medium rules, generated native C++ is as fast as handwritten C++ when no rules fire. A single rule takes 6 ns instead of 3. This version works like the shared WebAssembly function, but the rules are translated to C++, compiled with `clang++ -O3` and loaded into the engine. The difference between the two is therefore what WebAssembly costs. All three versions were measured again in the same run.
+With 100 or more similar rules, generated native C++ is at least as fast as handwritten C++ when no rules fire. With 10,000 medium rules it takes less than half the time. A single rule takes 6 ns instead of 3.
+
+The rules are translated to C++, compiled with `clang++ -O3` and loaded into the engine. As in the shared WebAssembly function, rules of the same shape share a function. Two things are done only in C++:
+
+- **Numbers that all rules of a shape share are written into the code.** Only those that differ are read from memory.
+- **Comparisons of only such numbers are made once, before the loop,** if there are at least eight rules of the shape in a row.
+
+All three versions were measured in the same run.
 
 ### Original rules in generated native C++
 
@@ -139,46 +146,47 @@ Latency per tick in ns, as p50 / p99 / p99.9:
 
 | Rules and data | C++ handwritten | C++ generated | WebAssembly, shared function |
 | --- | --- | --- | --- |
-| 1 medium, all evaluated | 3 / 4 / 4 | 6 / 7 / 22 | 28 / 31 / 85 |
+| 1 medium, all evaluated | 3 / 4 / 4 | 6 / 6 / 7 | 28 / 31 / 82 |
 | 100 small, first comparison fails | 125 / 167 / 250 | 125 / 167 / 250 | 250 / 250 / 375 |
-| 100 small, all fire | 250 / 250 / 375 | 375 / 417 / 583 | 542 / 625 / 750 |
-| 100 medium, first comparison fails | 125 / 167 / 250 | 125 / 167 / 250 | 250 / 292 / 375 |
-| 100 medium, all evaluated | 208 / 250 / 333 | 167 / 209 / 292 | 292 / 334 / 458 |
-| 100 medium, all fire | 292 / 334 / 458 | 416 / 459 / 583 | 667 / 791 / 875 |
-| 100 large, first comparison fails | 167 / 209 / 292 | 250 / 292 / 416 | 375 / 458 / 542 |
-| 100 large, all evaluated | 167 / 209 / 292 | 542 / 625 / 750 | 708 / 792 / 917 |
-| 100 large, all fire | 292 / 334 / 458 | 458 / 542 / 625 | 708 / 792 / 917 |
-| 10,000 medium on 1 instrument, all evaluated | 19,792 / 25,292 / 39,583 | 17,166 / 19,833 / 35,333 | 28,292 / 37,667 / 81,917 |
-| 10,000 medium on 100 instruments, all evaluated | 208 / 292 / 375 | 208 / 250 / 292 | 333 / 375 / 458 |
+| 100 small, all fire | 250 / 250 / 334 | 375 / 417 / 500 | 542 / 625 / 750 |
+| 100 medium, first comparison fails | 167 / 167 / 292 | 83 / 125 / 167 | 250 / 292 / 375 |
+| 100 medium, all evaluated | 208 / 250 / 375 | 83 / 125 / 125 | 292 / 334 / 458 |
+| 100 medium, all fire | 292 / 334 / 458 | 375 / 417 / 500 | 667 / 750 / 875 |
+| 100 large, first comparison fails | 167 / 209 / 291 | 167 / 208 / 292 | 375 / 417 / 542 |
+| 100 large, all evaluated | 167 / 209 / 291 | 167 / 208 / 292 | 708 / 791 / 916 |
+| 100 large, all fire | 333 / 375 / 459 | 375 / 458 / 542 | 667 / 791 / 875 |
+| 10,000 medium on 1 instrument, all evaluated | 20,958 / 25,208 / 38,875 | 9,708 / 10,667 / 24,125 | 28,292 / 32,042 / 45,958 |
+| 10,000 medium on 100 instruments, all evaluated | 208 / 250 / 334 | 125 / 167 / 208 | 333 / 375 / 459 |
 
-- **WebAssembly costs 1.3 to 2 times native code** with 100 or more of these rules. For a single rule it is nearly 5 times, because of the call into the sandbox.
-- **Large rules are slow because of how the code is generated,** not because of WebAssembly. When every comparison is evaluated, generated native C++ takes 3.2 times as long as handwritten code.
-- **Firing costs more than in handwritten code,** 1.4 to 1.6 times as long for 100 rules. Generated rules return a list of matches, which the engine then goes through to send the orders.
-- **Compiling takes about 0.2 seconds,** even for one rule, because it starts the C++ compiler. WebAssembly takes 0.001 to 0.04 seconds. The engine’s computer also needs a C++ compiler, or the library must be built elsewhere.
+- **WebAssembly takes 1.4 to 4.2 times as long as native code** with 100 or more of these rules. Part of this is that the shared numbers are only written into the C++ code. Without that, it took 1.3 to 2 times as long.
+- **The shared numbers matter most for large rules.** Before they were written into the code, 100 large rules with every comparison evaluated took 542 ns at p50, 3.2 times as long as handwritten code.
+- **Firing costs more than in handwritten code,** 1.1 to 1.5 times as long for 100 rules. Generated rules return a list of matches, which the engine then goes through to send the orders.
+- **Compiling takes 0.2 to 0.3 seconds,** even for one rule, because it starts the C++ compiler. WebAssembly takes 0.001 to 0.04 seconds. The engine’s computer also needs a C++ compiler, or the library must be built elsewhere.
 - **Nothing isolates the rules from the engine.** An error in the code generator could damage the engine’s memory.
 
 ### Varied rules against handwritten code
 
-With 10,000 varied rules, compiled Java and generated native C++ are about as fast as handwritten code. The handwritten rules evaluate one rule at a time, like the script versions, with each of the eight kinds of rule written by hand. The Java versions were measured in one run and the C++ versions in another, right after each other. Latency per tick, as p50 / p99 / p99.9:
+With 10,000 varied rules on one instrument, compiled Java takes 4 % longer than handwritten code, and generated native C++ 11 % longer. The handwritten rules evaluate one rule at a time, like the script versions, with each of the eight kinds of rule written by hand. The Java versions were measured in one run and the C++ versions in another, right after each other. Latency per tick, as p50 / p99 / p99.9:
 
 | Version | 10,000 rules, 1 instrument (µs) | 10,000 rules, 100 instruments (ns) | 100 rules, 1 instrument (ns) |
 | --- | --- | --- | --- |
-| Java, handwritten | 110.2 / 139.8 / 177.7 | 1,750 / 2,084 / 8,946 | 333 / 459 / 2,792 |
-| Java, shared class | 114.9 / 144.4 / 165.9 | 1,874 / 2,580 / 15,616 | 334 / 459 / 2,879 |
-| C++ handwritten | 82.6 / 102.7 / 121.2 | 1,167 / 1,458 / 1,666 | 250 / 333 / 375 |
-| C++ generated | 85.2 / 104.8 / 119.5 | 917 / 1,125 / 1,250 | 459 / 542 / 666 |
-| C++ interpreter | 133.5 / 172.3 / 206.7 | 1,916 / 2,334 / 5,000 | 459 / 625 / 709 |
-| WebAssembly, shared function | 318.2 / 357.6 / – | 3,292 / 3,750 / 11,000 | 2,292 / 2,583 / 7,250 |
+| Java, handwritten | 110.0 / 132.9 / 145.4 | 1,750 / 2,080 / 11,630 | 334 / 500 / 1,542 |
+| Java, shared class | 114.7 / 141.3 / 165.7 | 1,874 / 2,248 / 12,149 | 334 / 459 / 2,910 |
+| C++ handwritten | 77.1 / 102.1 / 121.8 | 1,167 / 1,459 / 1,667 | 250 / 333 / 375 |
+| C++ generated | 85.7 / 103.2 / 124.7 | 917 / 1,208 / 1,334 | 458 / 542 / 625 |
+| C++ interpreter | 132.4 / 175.3 / 208.0 | 1,875 / 2,333 / 5,209 | 459 / 625 / 709 |
+| WebAssembly, shared function | 313.9 / 349.7 / – | 3,250 / 3,666 / 10,667 | 2,291 / 2,583 / 7,417 |
 
 How many times the handwritten latency in the same language that is, at p50:
 
 | Version | 10,000 rules, 1 instrument | 10,000 rules, 100 instruments | 100 rules, 1 instrument |
 | --- | --- | --- | --- |
 | Java, shared class | 1.04 | 1.07 | 1.0 |
-| C++ generated | 1.03 | 0.79 | 1.8 |
-| C++ interpreter | 1.6 | 1.6 | 1.8 |
-| WebAssembly, shared function | 3.9 | 2.8 | 9.2 |
+| C++ generated | 1.11 | 0.79 | 1.8 |
+| C++ interpreter | 1.7 | 1.6 | 1.8 |
+| WebAssembly, shared function | 4.1 | 2.8 | 9.2 |
 
+- **The 11 % for C++ is uncertain.** Generated code took 84 to 86 µs in every run, but handwritten code between 70 and 83 µs, for reasons not known. That makes the difference 3 to 21 %.
 - **WebAssembly is slower than the C++ interpreter here.** Neighbouring rules have different shapes, so nearly every rule needs its own call into the sandbox. A call to native code costs much less.
 - **Handwritten code is also slower with varied rules,** about 4 times as slow as with 10,000 similar rules in C++. The processor probably predicts less well which conditions are true, but this was not checked.
 - **The handwritten rules are not batched.** The batched versions use a different method, which could also be written by hand, so they do not show the cost of the rule language.
@@ -189,8 +197,8 @@ Batching removes most of the difference between WebAssembly and native code. Wit
 
 | Version | 10,000 rules, 1 instrument (µs) | 10,000 rules, 100 instruments (ns) | 100 rules, 1 instrument (ns) |
 | --- | --- | --- | --- |
-| C++ generated, batched | 6.3 / 13.5 / 24.5 | 167 / 333 / 417 | 125 / 208 / 250 |
-| WebAssembly, batched | 9.2 / 17.6 / 28.9 | 250 / 459 / 584 | 208 / 333 / 375 |
+| C++ generated, batched | 6.1 / 12.6 / 15.1 | 167 / 292 / 375 | 125 / 167 / 250 |
+| WebAssembly, batched | 9.0 / 16.7 / 19.1 | 250 / 458 / 541 | 208 / 333 / 375 |
 
 - **Original rules:** when none fire, a tick takes at most one clock step (42 ns) at p50 in both. A single rule takes 4 ns in native C++ and 26 ns in WebAssembly. When all 100 fire, the two are within 10 % of each other.
 - **Most selective condition:** choosing it helps native C++ as much as WebAssembly. With the conditions in the opposite order, it cuts a tick with 10,000 rules on one instrument from 8.0 to 6.3 µs at p50.

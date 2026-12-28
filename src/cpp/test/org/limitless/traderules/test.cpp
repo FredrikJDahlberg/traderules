@@ -2,6 +2,7 @@
 
 #include "org/limitless/traderules/checks.h"
 #include "org/limitless/traderules/feed.h"
+#include "org/limitless/traderules/plan.h"
 
 /// Tests the engine, the interpreter, the handwritten rules and the generated C++.
 using namespace org::limitless::traderules;
@@ -127,6 +128,37 @@ static void zones() {
     check(thrown, "accepted an unknown time zone");
 }
 
+/// Generated code makes the shared comparisons before the loop if there are enough similar rules in a row. Random rules, in
+/// the order of their shapes, must match as in the interpreter.
+static void rows() {
+    const int instruments = 150;
+    auto rules = readRules(slurp("batch-24.txt"), workload::names(instruments), "SEK");
+    auto lists = listsOf(rules, instruments);
+    for (auto& list : lists)
+        std::stable_sort(list.begin(), list.end(), [&](int a, int b) { return batching::Shape(rules[a]).text < batching::Shape(rules[b]).text; });
+    size_t n = lists[0].size(), row = size_t(FIELD_COUNT) + n;
+    auto cases = longs("batch-24.bin");
+    size_t ticks = cases.size() / row / instruments;
+    Interpreted interpreted(rules, lists, 100);
+    auto e = generated(rules, lists, 100);
+    long yes = 0;
+    for (int i = 0; i < instruments; i++)
+        for (size_t k = 0; k < ticks; k++) {
+            Tick t = tick(&cases[(size_t(i) * ticks + k) * row]);
+            const Match* m = nullptr;
+            int found = e->evaluate(i, t, m), at = 0;
+            for (size_t p = 0; p < n; p++) {
+                if (!interpreted.test(i, p, t)) continue;
+                yes++;
+                check(at < found && m[at].index == int64_t(p) && m[at].limit == interpreted.limit(i, p, t),
+                      "similar rules in a row: rule \"" + rules[lists[i][p]].name + "\" on instrument " + std::to_string(i) + "\n" + show(t));
+                at++;
+            }
+            check(at == found, "similar rules in a row: too many matches");
+        }
+    check(yes > 100'000, "too few matches");
+}
+
 /// Ticks written to a file must come back unchanged.
 static void feeds() {
     const int64_t most = std::numeric_limits<int64_t>::max();
@@ -170,6 +202,7 @@ int main(int argc, char** argv) {
             invalid();
             safety();
             zones();
+            rows();
             failing(with, workload::VERSIONS);
             feeds();
             handwritten();
