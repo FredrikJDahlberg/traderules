@@ -15,10 +15,15 @@ namespace org::limitless::traderules {
 inline const char* const FIELDS[] = {"last", "bid", "ask", "spread", "position", "vwap", "volume"};
 
 /// What generated code starts with. MISSING, SCALE and the rounding are those of the engine.
-inline const char* const PRELUDE = R"(using i64 = long long;
-using u64 = unsigned long long;
+/// The types are the engine's own, by name and namespace, as the checked build compares the functions' types.
+inline const char* const PRELUDE = R"(using i64 = __INT64_TYPE__;
+using u64 = __UINT64_TYPE__;
+namespace org::limitless::traderules {
 struct Tick { i64 last, bid, ask, spread, position, vwap, volume; };
 struct Match { i64 index, limit; };
+}
+using org::limitless::traderules::Tick;
+using org::limitless::traderules::Match;
 static constexpr i64 MISSING = -9223372036854775807LL - 1, SCALE = 1000000;
 static inline i64 down(i64 v, i64 tick) { i64 unit = SCALE * tick; return (v / unit - (v % unit < 0)) * tick; }
 static inline i64 up(i64 v, i64 tick) { i64 unit = SCALE * tick; return (v / unit + (v % unit > 0)) * tick; }
