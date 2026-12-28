@@ -1,6 +1,6 @@
 # traderules performance test
 
-Measures how fast trader rules can be evaluated per market data tick. The language is described in the design document "traderules: a rule language for traders"; the grammar here (`src/grammar/TradeRulesPerf.g4`) is its small performance test grammar.
+Measures how fast trader rules can be evaluated per market data tick. The language is described in the [design](docs/design.md), and the measurements are in the [performance results](docs/performance-results.md). The grammar here (`src/grammar/TradeRulesPerf.g4`) is its small performance test grammar.
 
 The same rules run in six versions:
 
@@ -23,6 +23,7 @@ The Java package is `org.limitless.traderules` and the C++ namespace `org::limit
 
 | Folder | What is in it |
 | --- | --- |
+| `docs/` | The design and the performance results, copied from the shared documents on December 28, 2026. |
 | `src/grammar/` | The grammar, which both languages use. |
 | `src/java/main/`, `src/cpp/main/` | The engine, the safety limits, the reader, the generated rules, and the interpreter that they are checked against. Needs nothing from the other folders. |
 | `src/java/jmh/`, `src/cpp/bench/` | The benchmarks, their rules and ticks, and the handwritten rules. |
