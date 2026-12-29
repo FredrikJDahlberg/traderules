@@ -15,7 +15,7 @@ constexpr int64_t AHEAD_FROM = 8;
 struct Generator {
     std::vector<bool> shared;  // by number, or empty if it is not known yet
     std::vector<int64_t> numbers;
-    size_t own = 0;  // numbers that are not shared
+    size_t own = 0;      // numbers that are not shared
     bool ahead = false;  // whether comparisons of shared numbers are made before the loop
     std::vector<std::string> made;
     bool used[FIELD_COUNT] = {};
@@ -57,16 +57,16 @@ struct Generator {
         std::string test = condition(r.when, false), scaled = value(r.limit), missing = present(r.limit), loads;
         for (int f = 0; f < FIELD_COUNT; f++)
             if (used[f]) loads += std::string("  const i64 ") + FIELDS[f] + " = t->" + FIELDS[f] + ";\n";
-        std::string limit = (r.buy ? "down(" : "up(") + scaled + ", tick)";
+        std::string limit = (r.buy ? "down(" : "up(") + scaled + ", tickSize)";
         if (!missing.empty()) limit = missing + "true ? " + limit + " : MISSING";
         for (size_t k = 0; k < made.size(); k++) loads += "  const bool same" + std::to_string(k) + " = " + made[k] + ";\n";
-        return "(const Tick* t, Match* __restrict out, i64 tick, i64 index, const i64* __restrict n, i64 count) {\n" + loads +
-               "  for (; count > 0; count--, index++, n += " + std::to_string(own) + ")\n    if (" + test +
-               ")\n      *out++ = {index, " + limit + "};\n  return out;\n}\n";
+        return "(const Values* t, Match* __restrict out, i64 tickSize, i64 index, const i64* __restrict n, i64 count) {\n" + loads +
+               "  for (; count > 0; count--, index++, n += " + std::to_string(own) + ")\n    if (" + test + ")\n      *out++ = {index, " +
+               limit + "};\n  return out;\n}\n";
     }
 };
 
-using Function = Match* (*)(const Tick*, Match*, int64_t, int64_t, const int64_t*, int64_t);
+using Function = Match* (*)(const Values*, Match*, int64_t, int64_t, const int64_t*, int64_t);
 
 struct Generated : Evaluator {
     /// Rules in a row with the same shape.
@@ -81,7 +81,7 @@ struct Generated : Evaluator {
     std::vector<Match> out;
     int64_t tickSize;
 
-    int evaluate(int instrument, const Tick& t, const Match*& matches) override {
+    int evaluate(int instrument, const Values& t, const Match*& matches) override {
         Match* end = out.data();
         for (const Call& c : calls[instrument]) end = c.function(&t, end, tickSize, c.first, table.data() + c.numbers, c.count);
         matches = out.data();
@@ -95,7 +95,7 @@ std::unique_ptr<Evaluator> generated(const std::vector<Rule>& rules, const RuleL
     std::unordered_map<std::string, int> shapes;
     std::vector<int> shape(rules.size());
     std::vector<std::vector<int64_t>> numbers(rules.size());
-    std::vector<size_t> first;             // by shape, a rule that has it
+    std::vector<size_t> first;              // by shape, a rule that has it
     std::vector<std::vector<bool>> shared;  // by shape, whether all its rules have the same number
     for (size_t i = 0; i < rules.size(); i++) {
         Generator g;

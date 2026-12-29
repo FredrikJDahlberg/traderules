@@ -23,5 +23,5 @@ public class Scale {
     }
     @Setup(Level.Invocation) public void prepare() { state.prepare(1); }
     @TearDown public void verify() { state.verify(Data.ALL_EVALUATED); }
-    @Benchmark public void tick() { state.tick(); }
+    @Benchmark public void update() { state.update(); }
 }

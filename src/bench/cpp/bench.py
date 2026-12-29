@@ -24,7 +24,7 @@ some = [a for a in sys.argv[1:] if a not in ("--smoke", "--mixed", "--safe")]
 if unknown := set(some) - set(VERSIONS):
     sys.exit(f"unknown: {unknown}")
 
-# name, size and data, rules, instruments, ticks per sample, measured ms. One rule is timed in batches, as in Java.
+# name, size and data, rules, instruments, updates per sample, measured ms. One rule is timed in batches, as in Java.
 cases = [("one", "MEDIUM ALL_EVALUATED", 1, 1, 256, 500),
          ("scale 10000x1", "MEDIUM ALL_EVALUATED", 10000, 1, 1, 2000),
          ("scale 10000x100", "MEDIUM ALL_EVALUATED", 10000, 100, 1, 1000)]

@@ -6,6 +6,7 @@
 #include "TradeRulesPerfLexer.h"
 #include "TradeRulesPerfParser.h"
 #include "org/limitless/traderules/markets.h"
+#include "org/limitless/traderules/measure.h"
 
 namespace org::limitless::traderules {
 namespace {
@@ -23,7 +24,6 @@ struct Thrower : antlr4::BaseErrorListener {
     }
 };
 
-enum class Unit { PRICE, SHARES };
 struct Typed {
     Operand operand;
     Unit unit;
@@ -63,7 +63,8 @@ int minute(antlr4::Token* t) {
 
 struct Reader {
     const std::map<std::string, int>& instruments;
-    const std::string& currency;
+    const std::vector<std::string>& currencies;
+    const std::string* currency = nullptr;  // of the rule being read, or null if its instruments differ
 
     Typed level(Parser::LevelContext* c) const {
         static const std::map<std::string, int> fields = {{"price", 0},    {"bid", 1},  {"ask", 2},   {"spread", 3},
@@ -75,13 +76,14 @@ struct Reader {
             if (offset > SCALE) fail(c->start, "an offset cannot exceed 100 %");
             factor += c->children[2]->getText() == "above" ? offset : -offset;
         }
-        return {{field, factor}, field == 4 || field == 6 ? Unit::SHARES : Unit::PRICE};
+        return {{field, factor}, MEASURES[field].unit};
     }
 
     Typed operand(Parser::OperandContext* c) const {
         if (c->level()) return level(c->level());
         bool price = c->CURRENCY();
-        if (price && c->CURRENCY()->getText() != currency) fail(c->start, "the instrument trades in " + currency);
+        if (price && !currency) fail(c->start, "the rule's instruments trade in different currencies");
+        if (price && c->CURRENCY()->getText() != *currency) fail(c->start, "the instrument trades in " + *currency);
         int64_t units = whole(c->number(), price ? 4 : 0);
         if (units > std::numeric_limits<int64_t>::max() / (2 * SCALE)) fail(c->start, "number too large");
         return {{CONSTANT, units * SCALE}, price ? Unit::PRICE : Unit::SHARES};
@@ -109,7 +111,7 @@ struct Reader {
         return {Condition::COMPARE, {}, ops.at(k->children[1]->getText()), l.operand, r.operand};
     }
 
-    Rule rule(Parser::TradeRuleContext* c) const {
+    Rule rule(Parser::TradeRuleContext* c) {
         Rule r;
         std::string name = c->STRING()->getText();
         r.name = name.substr(1, name.size() - 2);
@@ -126,6 +128,9 @@ struct Reader {
         }
         if (std::set<int>(r.instruments.begin(), r.instruments.end()).size() != r.instruments.size())
             fail(c->start, "instrument named twice");
+        currency = &currencies.at(size_t(r.instruments[0]));
+        for (int i : r.instruments)
+            if (currency && currencies.at(size_t(i)) != *currency) currency = nullptr;
         r.fromMinute = minute(c->TIME(0)->getSymbol());
         r.toMinute = minute(c->TIME(1)->getSymbol());
         if (r.fromMinute >= r.toMinute) fail(c->TIME(1)->getSymbol(), "the window must end after it starts");
@@ -173,6 +178,13 @@ void checkNesting(antlr4::CommonTokenStream& tokens) {
 }  // namespace
 
 std::vector<Rule> readRules(const std::string& text, const std::map<std::string, int>& instruments, const std::string& currency) {
+    int most = -1;
+    for (auto& [name, number] : instruments) most = std::max(most, number);
+    return readRules(text, instruments, std::vector<std::string>(size_t(most + 1), currency));
+}
+
+std::vector<Rule> readRules(const std::string& text, const std::map<std::string, int>& instruments,
+                            const std::vector<std::string>& currencies) {
     Thrower thrower;
     antlr4::ANTLRInputStream input(text);
     grammar::TradeRulesPerfLexer lexer(&input);
@@ -183,7 +195,7 @@ std::vector<Rule> readRules(const std::string& text, const std::map<std::string,
     Parser parser(&tokens);
     parser.removeErrorListeners();
     parser.addErrorListener(&thrower);
-    Reader reader{instruments, currency};
+    Reader reader{instruments, currencies};
     std::vector<Rule> rules;
     for (auto* r : parser.ruleFile()->tradeRule()) rules.push_back(reader.rule(r));
     return rules;

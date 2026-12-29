@@ -23,14 +23,14 @@ class Generator : public Plan {
 public:
     std::string code;  // from the parameters on
 
-    Generator(const Rule& rule, const Shape& shape, std::vector<const std::vector<int64_t>*> n, const std::vector<Tick>& sample)
+    Generator(const Rule& rule, const Shape& shape, std::vector<const std::vector<int64_t>*> n, const std::vector<Values>& sample)
         : Plan(rule, shape, std::move(n), sample) {
         std::vector<const Node*> alternatives;
         split(shape.when, '|', alternatives);
         std::string body;
         for (size_t a = 0; a < alternatives.size(); a++) body += alternative(int(a), *alternatives[a]);
         code =
-            "(const Tick* t, const char* data, i64 at, i64 tick, u64* __restrict bits, i64* __restrict limits) {\n"
+            "(const Values* t, const char* data, i64 at, i64 tickSize, u64* __restrict bits, i64* __restrict limits) {\n"
             "  const i64* const d = (const i64*)(data + at);\n  const i64 n = d[0];\n  int any = 0;\n";
         size_t at = 1;
         for (size_t i = 0; i < shared.size(); i++) code += "  const i64 s" + str(i) + " = d[" + str(at++) + "];\n";
@@ -108,7 +108,7 @@ private:
         }
         for (auto* p : each) rest.push_back(p->kind == '?' ? compare(*p, a, "i") : condition(*p, a, "i"));
         const Operand& l = rule.limit;
-        std::string limit = (rule.buy ? "down(" : "up(") + value(l, shape.limitSlot, a, "i") + ", tick)";
+        std::string limit = (rule.buy ? "down(" : "up(") + value(l, shape.limitSlot, a, "i") + ", tickSize)";
         if (l.field != CONSTANT) limit = get(l.field) + " == MISSING ? MISSING : " + limit;
         limit = "const i64 limit = " + limit + ";\n";
         bool own = varies(shape.limitSlot);
@@ -123,14 +123,14 @@ private:
 
 }  // namespace
 
-NativeBatched::NativeBatched(const std::vector<Rule>& rules, const RuleLists& lists, int64_t tickSize, const std::vector<Tick>& sample)
+NativeBatched::NativeBatched(const std::vector<Rule>& rules, const RuleLists& lists, int64_t tickSize, const std::vector<Values>& sample)
     : calls(lists.size()), tickSize(tickSize) {
     std::map<std::string, size_t> kinds;
     std::string code = PRELUDE;
     std::vector<std::vector<std::pair<size_t, int64_t>>> batches(lists.size());
     forEachBatch(
         rules, lists, sample,
-        [&](size_t instrument, const Rule& rule, const Shape& shape, auto& numbers, auto& positions, const std::vector<Tick>& own) {
+        [&](size_t instrument, const Rule& rule, const Shape& shape, auto& numbers, auto& positions, const std::vector<Values>& own) {
             Generator g(rule, shape, numbers, own);
             auto [kind, added] = kinds.try_emplace(g.code, kinds.size());
             if (added) code += "extern \"C\" int b" + str(kind->second) + g.code;

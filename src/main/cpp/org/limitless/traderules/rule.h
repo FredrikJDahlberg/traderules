@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-/// The rule model. It mirrors the Java version's Tick and Rule.
+/// The rule model. It mirrors the Java version's Values and Rule.
 namespace org::limitless::traderules {
 
 constexpr int64_t MISSING = std::numeric_limits<int64_t>::min();
@@ -17,13 +17,13 @@ constexpr int FIELD_COUNT = 7;
 constexpr int CONSTANT = -1;
 
 /// Market and position values. Prices are in 1/10,000 of the currency unit. Copied as it is to WebAssembly memory.
-struct Tick {
+struct Values {
     int64_t last = MISSING, bid = MISSING, ask = MISSING, spread = MISSING;
     int64_t position = MISSING, vwap = MISSING, volume = MISSING;
     int64_t field(int i) const { return (&last)[i]; }
     int64_t& field(int i) { return (&last)[i]; }
 };
-static_assert(sizeof(Tick) == FIELD_COUNT * 8);
+static_assert(sizeof(Values) == FIELD_COUNT * 8);
 
 /// A field times a factor in millionths, or a constant already multiplied by SCALE.
 struct Operand {
@@ -58,6 +58,10 @@ struct RuleError : std::runtime_error {
 };
 
 /// Parses rule text, checks its units and resolves instrument names. Those given have the market, as in ERICB@XSTO.
+/// The currencies are by the instrument's number.
+std::vector<Rule> readRules(const std::string& text, const std::map<std::string, int>& instruments,
+                            const std::vector<std::string>& currencies);
+/// For instruments that all trade in one currency.
 std::vector<Rule> readRules(const std::string& text, const std::map<std::string, int>& instruments, const std::string& currency);
 
 /// Reading text and evaluating it both go deeper for each "not" and bracket, and must not run out of stack.

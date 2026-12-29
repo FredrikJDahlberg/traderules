@@ -1,7 +1,7 @@
 package org.limitless.traderules;
 
 /** Market and position values for one instrument. Prices are in 1/10,000 of the currency unit. */
-public final class Tick {
+public final class Values {
     public static final long MISSING = Long.MIN_VALUE;
     public static final String[] FIELDS = {"last", "bid", "ask", "spread", "position", "vwap", "volume"};
 

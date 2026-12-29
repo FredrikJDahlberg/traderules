@@ -12,9 +12,9 @@ const std::vector<std::string> VERSIONS = {"WASM_OWN", "WASM_SHARED", "WASM_PER_
 struct With {
     template <class Use>
     void operator()(const std::string& version, const std::string&, const std::vector<Rule>& rules, const RuleLists& lists, Use use,
-                    const std::vector<Tick>& sample = {}, const std::vector<MixedNumbers>& = {}) const {
+                    const std::vector<Values>& sample = {}, const std::vector<MixedNumbers>& = {}) const {
         if (version == "WASM_BATCHED" || version == "WASM_BATCHED_SAMPLED") {
-            Batched e(rules, lists, workload::TICK_SIZE, version == "WASM_BATCHED" ? std::vector<Tick>() : sample);
+            Batched e(rules, lists, workload::TICK_SIZE, version == "WASM_BATCHED" ? std::vector<Values>() : sample);
             return use(e);
         }
         static const std::map<std::string, WasmMode> modes = {

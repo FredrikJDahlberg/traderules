@@ -7,6 +7,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntFunction;
 import org.antlr.v4.runtime.*;
 import org.limitless.traderules.Rule.*;
 
@@ -23,12 +24,19 @@ public final class RuleReader {
     static final int MAX_NESTING = 10;
 
     private final Map<String, Integer> instruments;
-    private final String currency;
+    private final IntFunction<String> currencies;
+    private String currency;  // of the rule being read, or null if its instruments differ
 
-    /** Instruments are named with their market, as in ERICB@XSTO. All of this test trade in one currency. */
-    public RuleReader(Map<String, Integer> instruments, String currency) {
+    /** For instruments that all trade in one currency. */
+    public RuleReader(Map<String, Integer> instruments, String currency) { this(instruments, i -> currency); }
+
+    /**
+     * @param instruments their numbers by name and market, as in ERICB@XSTO
+     * @param currencies by the instrument's number
+     */
+    public RuleReader(Map<String, Integer> instruments, IntFunction<String> currencies) {
         this.instruments = instruments;
-        this.currency = currency;
+        this.currencies = currencies;
     }
 
     public List<Rule> read(String text) {
@@ -81,6 +89,8 @@ public final class RuleReader {
             return id;
         }).toArray();
         if (java.util.Arrays.stream(ids).distinct().count() != ids.length) throw error(c.start, "instrument named twice");
+        currency = currencies.apply(ids[0]);
+        for (int id : ids) if (!currencies.apply(id).equals(currency)) currency = null;
         LocalTime from = time(c.TIME(0).getSymbol()), to = time(c.TIME(1).getSymbol());
         if (!from.isBefore(to)) throw error(c.TIME(1).getSymbol(), "the window must end after it starts");
         int daily = Math.toIntExact(integer(c.INT(0).getSymbol()));
@@ -127,6 +137,7 @@ public final class RuleReader {
     private Typed operand(TradeRulesPerfParser.OperandContext c) {
         if (c.level() != null) return level(c.level());
         boolean price = c.CURRENCY() != null;
+        if (price && currency == null) throw error(c.start, "the rule's instruments trade in different currencies");
         if (price && !c.CURRENCY().getText().equals(currency)) throw error(c.start, "the instrument trades in " + currency);
         long units = whole(c.number(), price ? PRICE_UNITS : 1);
         if (units > Long.MAX_VALUE / (2 * Rule.SCALE)) throw error(c.start, "number too large");
@@ -135,8 +146,8 @@ public final class RuleReader {
 
     private Typed level(TradeRulesPerfParser.LevelContext c) {
         String f = c.field().stop.getText();
-        int field = f.equals("price") ? 0 : List.of(Tick.FIELDS).indexOf(f);
-        Unit unit = f.equals("position") || f.equals("volume") ? Unit.SHARES : Unit.PRICE;
+        int field = f.equals("price") ? 0 : List.of(Values.FIELDS).indexOf(f);
+        Unit unit = Measure.values()[field].price ? Unit.PRICE : Unit.SHARES;
         long factor = Rule.SCALE;
         if (c.number() != null) {
             long offset = whole(c.number(), c.getChild(1).getText().equals("%") ? 10_000 : 100);

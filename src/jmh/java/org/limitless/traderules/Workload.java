@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.stream.Collectors;
 
-/** The rules and ticks of the benchmark. */
+/** The rules and updates of the benchmark. */
 public final class Workload {
     public enum Size { SMALL, MEDIUM, LARGE }
     public enum Data { FIRST_FAILS, ALL_EVALUATED, FIRES }
@@ -48,17 +48,17 @@ public final class Workload {
     }
 
     public static RuleRunner runner(Version version, Size size, List<Rule> rules, int instruments, Engine.OrderSink sink) {
-        return runner(version, size, rules, instruments, sink, new Tick[0]);
+        return runner(version, size, rules, instruments, sink, new Values[0]);
     }
 
     /** Only BATCHED_SAMPLED uses the sample. Without one it is the same as BATCHED. */
-    public static RuleRunner runner(Version version, Size size, List<Rule> rules, int instruments, Engine.OrderSink sink, Tick[] sample) {
+    public static RuleRunner runner(Version version, Size size, List<Rule> rules, int instruments, Engine.OrderSink sink, Values[] sample) {
         return runner(version, size, rules, instruments, sink, sample, null);
     }
 
     /** With safety limits, unless they are null. */
-    public static RuleRunner runner(Version version, Size size, List<Rule> rules, int instruments, Engine.OrderSink sink, Tick[] sample, Safety safety) {
-        return version == Version.BATCHED ? new BatchEngine(rules, instruments, 100, sink, new Tick[0], safety)
+    public static RuleRunner runner(Version version, Size size, List<Rule> rules, int instruments, Engine.OrderSink sink, Values[] sample, Safety safety) {
+        return version == Version.BATCHED ? new BatchEngine(rules, instruments, 100, sink, new Values[0], safety)
                 : version == Version.BATCHED_SAMPLED ? new BatchEngine(rules, instruments, 100, sink, sample, safety)
                 : new Engine(rules, evaluators(version, size, rules), instruments, 100, sink, safety);
     }
@@ -81,7 +81,7 @@ public final class Workload {
         return result.toArray(Evaluator[]::new);
     }
 
-    /** The kind and the numbers of a mixed rule: factors and prices as in Rule and Tick. */
+    /** The kind and the numbers of a mixed rule: factors and prices as in Rule and Values. */
     record Numbers(int shape, long below, long above, long price, long spread, long position, long volume) { }
 
     static List<Numbers> mixedNumbers(int rules) {
@@ -136,17 +136,17 @@ public final class Workload {
     }
 
     /** Prices that wander around the VWAP, about 0.4 % away from it on average. */
-    public static Tick[] mixedTicks(int count, int instruments) { return mixedTicks(count, instruments, 12); }
+    public static Values[] mixedUpdates(int count, int instruments) { return mixedUpdates(count, instruments, 12); }
 
-    /** Other ticks of the same kind, for choosing how to search. */
-    public static Tick[] mixedSample(int instruments) { return mixedTicks(Math.max(512, 40 * instruments), instruments, 13); }
+    /** Other updates of the same kind, for choosing how to search. */
+    public static Values[] mixedSample(int instruments) { return mixedUpdates(Math.max(512, 40 * instruments), instruments, 13); }
 
-    private static Tick[] mixedTicks(int count, int instruments, long seed) {
+    private static Values[] mixedUpdates(int count, int instruments, long seed) {
         var random = new Random(seed);
-        var ticks = new Tick[count];
+        var updates = new Values[count];
         long[] away = new long[instruments];
         for (int i = 0; i < count; i++) {
-            var t = ticks[i] = new Tick();
+            var t = updates[i] = new Values();
             t.instrument = i % instruments;
             away[t.instrument] = away[t.instrument] * 99 / 100 + random.nextInt(2_001) - 1_000;
             t.vwap = 1_000_000 + random.nextInt(100);
@@ -157,15 +157,15 @@ public final class Workload {
             t.position = random.nextInt(10_000);
             t.volume = random.nextInt(1_000_000);
         }
-        return ticks;
+        return updates;
     }
 
     /** ALL_EVALUATED passes the first three comparisons of each group and fails the last, on volume. */
-    public static Tick[] ticks(Data data, int count, int instruments) {
+    public static Values[] updates(Data data, int count, int instruments) {
         var random = new Random(42);
-        var ticks = new Tick[count];
+        var updates = new Values[count];
         for (int i = 0; i < count; i++) {
-            var t = ticks[i] = new Tick();
+            var t = updates[i] = new Values();
             t.instrument = i % instruments;
             t.vwap = 1_000_000 + random.nextInt(1_000_000);
             t.last = data == Data.FIRST_FAILS ? t.vwap + random.nextInt(10_000) : t.vwap * 9 / 10 - random.nextInt(10_000);
@@ -175,6 +175,6 @@ public final class Workload {
             t.position = random.nextInt(5_000);
             t.volume = data == Data.FIRES ? 100_001 + random.nextInt(1_000_000) : random.nextInt(100_001);
         }
-        return ticks;
+        return updates;
     }
 }

@@ -12,15 +12,15 @@ struct Match {
     int64_t index, limit;
 };
 
-/// Evaluates all rules of one instrument on one tick, in order, and returns the number of matches.
+/// Evaluates all rules of one instrument on one update, in order, and returns the number of matches.
 struct Evaluator {
     virtual ~Evaluator() = default;
-    virtual int evaluate(int instrument, const Tick& t, const Match*& matches) = 0;
+    virtual int evaluate(int instrument, const Values& t, const Match*& matches) = 0;
 };
 
 /// Evaluates all rules of an instrument together, and answers with a bit and a limit per rule.
 template <class E>
-concept AnswersWithBits = requires(E& e, const Tick& t) {
+concept AnswersWithBits = requires(E& e, const Values& t) {
     { e.evaluate(0, t) } -> std::convertible_to<bool>;
     { e.bits() } -> std::same_as<uint64_t*>;
     { e.limits() } -> std::same_as<const int64_t*>;

@@ -15,14 +15,14 @@ public final class Interpreter implements Evaluator {
         buy = r.buy();
     }
 
-    @Override public boolean test(Tick t) { return eval(when, t) == TRUE; }
+    @Override public boolean test(Values t) { return eval(when, t) == TRUE; }
 
-    @Override public long limit(Tick t, long tickSize) {
+    @Override public long limit(Values t, long tickSize) {
         long v = value(limit, t);
-        return v == Tick.MISSING ? v : Evaluator.round(v, tickSize, buy);
+        return v == Values.MISSING ? v : Evaluator.round(v, tickSize, buy);
     }
 
-    private static int eval(Cond c, Tick t) {
+    private static int eval(Cond c, Values t) {
         return switch (c) {
             case Or or -> {
                 int r = FALSE;
@@ -43,7 +43,7 @@ public final class Interpreter implements Evaluator {
             case Not not -> TRUE - eval(not.part(), t);
             case Cmp cmp -> {
                 long l = value(cmp.left(), t), r = value(cmp.right(), t);
-                if (l == Tick.MISSING || r == Tick.MISSING) yield UNKNOWN;
+                if (l == Values.MISSING || r == Values.MISSING) yield UNKNOWN;
                 yield switch (cmp.op()) {
                     case LT -> l < r;
                     case LE -> l <= r;
@@ -55,9 +55,9 @@ public final class Interpreter implements Evaluator {
         };
     }
 
-    private static long value(Operand o, Tick t) {
+    private static long value(Operand o, Values t) {
         if (o.field() == Rule.CONSTANT) return o.value();
         long v = t.get(o.field());
-        return v == Tick.MISSING ? v : v * o.value();
+        return v == Values.MISSING ? v : v * o.value();
     }
 }

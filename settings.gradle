@@ -1,1 +1,4 @@
 rootProject.name = 'traderules'
+
+// The order book is not published anywhere, so it is built with this.
+includeBuild '../orderbook'

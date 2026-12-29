@@ -43,7 +43,34 @@ if(CHECKED)
   target_link_options(rules PUBLIC -fsanitize=address,undefined)
 endif()
 
-# The tests also check the benchmark's rules, ticks and handwritten versions.
+# The rule service, which keeps the values up to date from messages. Header-only, like the order book it uses.
+set(ORDERBOOK_DIR ${CMAKE_SOURCE_DIR}/../orderbook CACHE PATH "The folder of the order book's repository")
+if(NOT EXISTS ${ORDERBOOK_DIR}/CMakeLists.txt)
+  message(FATAL_ERROR "The rule service needs the orderbook repository. It is not in ${ORDERBOOK_DIR}; set ORDERBOOK_DIR")
+endif()
+add_subdirectory(${ORDERBOOK_DIR} orderbook EXCLUDE_FROM_ALL)
+
+# The messages' codecs. Java's are made from the same schema with the same tool, so the versions must be equal.
+set(SBE_VERSION 1.42.1)
+set(SBE_JAR ${CMAKE_BINARY_DIR}/sbe-all-${SBE_VERSION}.jar CACHE FILEPATH "The SBE tool, which is fetched if it is not there")
+if(NOT EXISTS ${SBE_JAR})
+  file(DOWNLOAD https://repo1.maven.org/maven2/uk/co/real-logic/sbe-all/${SBE_VERSION}/sbe-all-${SBE_VERSION}.jar ${SBE_JAR}
+       EXPECTED_HASH SHA256=97de6dd7999f20e9ca2383efd3189a0aa117b0a4d3432f13a393ecff67b2479e TLS_VERIFY ON)
+endif()
+set(SBE_SCHEMA ${CMAKE_SOURCE_DIR}/src/main/sbe/sbe-traderules.xml)
+set(SBE_GEN ${CMAKE_BINARY_DIR}/generated-sbe)
+add_custom_command(
+  OUTPUT ${SBE_GEN}/org_limitless_traderules_sbe/NewOrder.h
+  COMMAND java --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED -Dsbe.output.dir=${SBE_GEN} -Dsbe.target.language=Cpp
+          -Dsbe.validation.stop.on.error=true -Dsbe.validation.warnings.fatal=true -jar ${SBE_JAR} ${SBE_SCHEMA}
+  DEPENDS ${SBE_SCHEMA})
+add_custom_target(sbe_codecs DEPENDS ${SBE_GEN}/org_limitless_traderules_sbe/NewOrder.h)
+add_library(rule_service INTERFACE)
+add_dependencies(rule_service sbe_codecs)
+target_include_directories(rule_service SYSTEM INTERFACE ${SBE_GEN})
+target_link_libraries(rule_service INTERFACE rules orderbook::orderbook)
+
+# The tests also check the benchmark's rules, updates and handwritten versions.
 add_executable(rules_test src/test/cpp/${NAMESPACE}/test.cpp)
 target_include_directories(rules_test PRIVATE src/test/cpp src/bench/cpp)
 target_link_libraries(rules_test rules)
@@ -54,10 +81,18 @@ add_executable(rules_bench src/bench/cpp/${NAMESPACE}/bench.cpp)
 target_include_directories(rules_bench PRIVATE src/bench/cpp)
 target_link_libraries(rules_bench rules)
 
+add_executable(service_test src/test/cpp/${NAMESPACE}/service_test.cpp)
+target_link_libraries(service_test rule_service)
+add_executable(service_bench src/bench/cpp/${NAMESPACE}/service_bench.cpp)
+target_include_directories(service_bench PRIVATE src/bench/cpp)
+target_link_libraries(service_bench rule_service)
+
 enable_testing()
 foreach(group 1 2 3 4)
   add_test(NAME rules${group} COMMAND rules_test ${CMAKE_SOURCE_DIR}/build/golden ${group})
 endforeach()
+
+add_test(NAME service COMMAND service_test ${CMAKE_SOURCE_DIR}/build/golden)
 
 # Simulated days with the benchmark's rules and with random ones, in small and large batches.
 set(RULES ${CMAKE_SOURCE_DIR}/build/golden)

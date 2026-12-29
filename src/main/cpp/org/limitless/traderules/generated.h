@@ -13,10 +13,10 @@ namespace org::limitless::traderules {
 std::unique_ptr<Evaluator> generated(const std::vector<Rule>& rules, const RuleLists& lists, int64_t tickSize);
 
 /// Evaluates all rules of an instrument together. As in Java's BatchCompiler, what the rules share is checked once, and the
-/// rules are sorted by a number of an inequality, so that only those for which it is true are visited. Sample ticks show
+/// rules are sorted by a number of an inequality, so that only those for which it is true are visited. Sample updates show
 /// which inequality leaves the fewest. Nothing isolates this code either.
 class NativeBatched {
-    using Function = int (*)(const Tick*, const char*, int64_t, int64_t, uint64_t*, int64_t*);
+    using Function = int (*)(const Values*, const char*, int64_t, int64_t, uint64_t*, int64_t*);
     struct Call {
         Function function;
         int64_t header;
@@ -29,11 +29,11 @@ class NativeBatched {
     int64_t tickSize;
 
 public:
-    /// The sample, if any, has typical ticks, tick i being for instrument i % instruments. It only affects speed.
-    NativeBatched(const std::vector<Rule>& rules, const RuleLists& lists, int64_t tickSize, const std::vector<Tick>& sample = {});
+    /// The sample, if any, has typical updates, update i being for instrument i % instruments. It only affects speed.
+    NativeBatched(const std::vector<Rule>& rules, const RuleLists& lists, int64_t tickSize, const std::vector<Values>& sample = {});
 
     /// Whether any rule's condition is certainly true. Their bits are then set, and stay set until they are cleared.
-    bool evaluate(int instrument, const Tick& t) {
+    bool evaluate(int instrument, const Values& t) {
         int any = 0;
         for (const Call& c : calls[size_t(instrument)])
             any |= c.function(&t, reinterpret_cast<const char*>(data.data()), c.header, tickSize, found.data(), prices.data());

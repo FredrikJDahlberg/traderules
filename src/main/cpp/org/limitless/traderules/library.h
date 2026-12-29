@@ -19,14 +19,14 @@ inline const char* const FIELDS[] = {"last", "bid", "ask", "spread", "position",
 inline const char* const PRELUDE = R"(using i64 = __INT64_TYPE__;
 using u64 = __UINT64_TYPE__;
 namespace org::limitless::traderules {
-struct Tick { i64 last, bid, ask, spread, position, vwap, volume; };
+struct Values { i64 last, bid, ask, spread, position, vwap, volume; };
 struct Match { i64 index, limit; };
 }
-using org::limitless::traderules::Tick;
+using org::limitless::traderules::Values;
 using org::limitless::traderules::Match;
 static constexpr i64 MISSING = -9223372036854775807LL - 1, SCALE = 1000000;
-static inline i64 down(i64 v, i64 tick) { i64 unit = SCALE * tick; return (v / unit - (v % unit < 0)) * tick; }
-static inline i64 up(i64 v, i64 tick) { i64 unit = SCALE * tick; return (v / unit + (v % unit > 0)) * tick; }
+static inline i64 down(i64 v, i64 tickSize) { i64 unit = SCALE * tickSize; return (v / unit - (v % unit < 0)) * tickSize; }
+static inline i64 up(i64 v, i64 tickSize) { i64 unit = SCALE * tickSize; return (v / unit + (v % unit > 0)) * tickSize; }
 )";
 
 struct Library {

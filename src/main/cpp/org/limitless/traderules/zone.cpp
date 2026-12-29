@@ -148,7 +148,8 @@ public:
             at += after;
         }
         size_t end = file.find('\n', at + 1);
-        if (at >= file.size() || file[at] != '\n' || end == std::string::npos) throw std::runtime_error("cannot read the time zone " + name);
+        if (at >= file.size() || file[at] != '\n' || end == std::string::npos)
+            throw std::runtime_error("cannot read the time zone " + name);
         if (end > at + 1) rest = Rest(file.substr(at + 1, end - at - 1));
     }
 

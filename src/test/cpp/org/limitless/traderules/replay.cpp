@@ -9,18 +9,18 @@
 #include "org/limitless/traderules/simulation.h"
 
 /// Replays trading days, simulated or from a file, through the native versions that production would run and through the
-/// interpreter, one tick at a time. Stops at the first tick where their orders differ, or where an order breaks a limit.
+/// interpreter, one update at a time. Stops at the first update where their orders differ, or where an order breaks a limit.
 /// Build it with -DCHECKED=ON to also find memory faults and overflow, in the engine and in the generated code.
 using namespace org::limitless::traderules;
 
 static const char* const USAGE = R"(usage: replay <rules file> [options]
-  --ticks FILE       replay these ticks (see feed.h) instead of simulated days
+  --updates FILE     replay these updates (see feed.h) instead of simulated days
   --seed N           for the simulated days (1)
   --days N           simulated days (4); the clocks change on the third
-  --per-day N        simulated ticks a day (20000)
+  --per-day N        simulated updates a day (20000)
   --instruments N    simulated instruments on market XSTO, S0 and on (100)
   --price N          their first price, in 1/10,000 of the currency unit (1000000)
-  --write FILE       also write the simulated ticks to a file
+  --write FILE       also write the simulated updates to a file
   --max-quantity N   largest order, in shares (10000)
   --max-away N       largest distance from the last price, in millionths (50000)
   --no-stop          do not press the stop button for the rest of the second simulated day
@@ -56,7 +56,7 @@ struct Version {
     explicit Version(std::string name) : name(std::move(name)) {}
     virtual ~Version() = default;
     virtual void startDay(int year, int month, int day) = 0;
-    virtual void onTick(const feed::Event& e) = 0;
+    virtual void onUpdate(const feed::Event& e) = 0;
 };
 
 template <class Rules>
@@ -66,7 +66,7 @@ struct Running : Version {
     Running(std::string name, const std::vector<Rule>& rules, const RuleLists& lists, std::unique_ptr<Rules> e)
         : Version(std::move(name)), evaluator(std::move(e)), engine(rules, lists, *evaluator, orders, &safety) {}
     void startDay(int year, int month, int day) override { engine.startDay(year, month, day); }
-    void onTick(const feed::Event& e) override { engine.onTick(e.time, e.instrument, e.tick); }
+    void onUpdate(const feed::Event& e) override { engine.onUpdate(e.time, e.instrument, e.values); }
 };
 
 /// Checks an order against its rule without using the engine: the local time comes from the clock's time, not the other
@@ -104,8 +104,8 @@ public:
         if (s.count && e.time - s.time < r.spacingNanos) return "too soon after the one before";
         s = {s.count + 1, e.time};
         if (o.quantity > safety.maxQuantity) return "above the largest quantity";
-        double last = double(e.tick.last), away = std::abs(double(o.limit) - last);
-        if (e.tick.last <= 0 || o.limit <= 0 || away * 1e6 > last * double(safety.maxAway) * (1 + 1e-12))
+        double last = double(e.values.last), away = std::abs(double(o.limit) - last);
+        if (e.values.last <= 0 || o.limit <= 0 || away * 1e6 > last * double(safety.maxAway) * (1 + 1e-12))
             return "too far from the last price";
         return "";
     }
@@ -118,7 +118,7 @@ static std::string show(const Order& o, const std::vector<Rule>& rules) {
 
 int main(int argc, char** argv) try {
     std::map<std::string, std::string> options = {
-        {"--ticks", ""},          {"--seed", "1"},        {"--days", "4"}, {"--per-day", "20000"},
+        {"--updates", ""},        {"--seed", "1"},        {"--days", "4"}, {"--per-day", "20000"},
         {"--instruments", "100"}, {"--price", "1000000"}, {"--write", ""}, {"--max-quantity", "10000"},
         {"--max-away", "50000"},  {"--no-stop", ""}};
     if (argc < 2 || argv[1][0] == '-') return std::cerr << USAGE, 2;
@@ -134,16 +134,16 @@ int main(int argc, char** argv) try {
         return v;
     };
     auto begun = std::chrono::steady_clock::now();
-    bool simulated = options["--ticks"].empty();
+    bool simulated = options["--updates"].empty();
     std::map<std::string, int> names;
     std::vector<feed::Event> recorded;
     if (simulated) {
         for (int i = 0, n = int(integer("--instruments", 1)); i < n; i++) names["S" + std::to_string(i) + "@XSTO"] = i;
     } else {
-        std::ifstream in(options["--ticks"]);
-        if (!in) throw std::runtime_error("cannot read " + options["--ticks"]);
+        std::ifstream in(options["--updates"]);
+        if (!in) throw std::runtime_error("cannot read " + options["--updates"]);
         recorded = feed::read(in, names);
-        if (recorded.empty()) throw std::runtime_error("no ticks in " + options["--ticks"]);
+        if (recorded.empty()) throw std::runtime_error("no updates in " + options["--updates"]);
     }
     std::vector<std::string> instruments(names.size());
     for (auto& [name, i] : names) instruments[size_t(i)] = name;
@@ -154,12 +154,12 @@ int main(int argc, char** argv) try {
     auto lists = listsOf(rules, int(names.size()));
     int64_t price = integer("--price", 100), seed = integer("--seed", 0);
 
-    // The sample must have the same number of ticks for each instrument; what is left over stays missing.
-    std::vector<Tick> sample(names.size() * 40);
+    // The sample must have the same number of updates for each instrument; what is left over stays missing.
+    std::vector<Values> sample(names.size() * 40);
     std::vector<size_t> have(names.size());
     Simulation(rules, lists, price, uint64_t(~seed)).day(2026, 3, 26, int64_t(sample.size()) * 2, [&](const feed::Event& e) {
         auto i = size_t(e.instrument);
-        if (have[i] < 40) sample[have[i]++ * names.size() + i] = e.tick;
+        if (have[i] < 40) sample[have[i]++ * names.size() + i] = e.values;
     });
 
     std::vector<std::unique_ptr<Version>> versions;
@@ -175,7 +175,7 @@ int main(int argc, char** argv) try {
     Version& reference = *versions[0];
 
     Checker checker(rules);
-    int64_t ticks = 0, orders = 0, whileStopped = 0;
+    int64_t updates = 0, orders = 0, whileStopped = 0;
     uint64_t hash = 14695981039346656037ULL;
     std::set<int> acted;
     auto startDay = [&](int year, int month, int day) {
@@ -186,11 +186,11 @@ int main(int argc, char** argv) try {
         }
     };
     auto play = [&](const feed::Event& e) {
-        ticks++;
+        updates++;
         whileStopped += reference.safety.stopped;
         for (auto& v : versions) {
             v->orders.list.clear();
-            v->onTick(e);
+            v->onUpdate(e);
         }
         std::string fault;
         for (auto& v : versions) {
@@ -210,7 +210,7 @@ int main(int argc, char** argv) try {
             for (char c : instruments[size_t(o.instrument)]) hash = (hash ^ uint8_t(c)) * 1099511628211ULL;
         }
         if (!fault.empty()) {
-            std::cerr << "FAILED at tick " << ticks << (simulated ? " with seed " + std::to_string(seed) : "") << ": " << fault << "\n";
+            std::cerr << "FAILED at update " << updates << (simulated ? " with seed " + std::to_string(seed) : "") << ": " << fault << "\n";
             feed::header(std::cerr);
             feed::write(std::cerr, e, instruments[size_t(e.instrument)]);
             std::exit(1);
@@ -257,7 +257,7 @@ int main(int argc, char** argv) try {
     }
     const Safety& s = reference.safety;
     double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
-    std::cout << rules.size() << " rules, " << days << " days, " << ticks << " ticks, " << whileStopped << " of them while stopped\n"
+    std::cout << rules.size() << " rules, " << days << " days, " << updates << " updates, " << whileStopped << " of them while stopped\n"
               << orders << " orders from " << acted.size() << " rules, the same in " << versions.size() << " versions; checksum "
               << std::hex << hash << std::dec << "\nrefused: " << s.badValues << " values, " << s.badPrices << " prices, "
               << s.badQuantities << " quantities\n"

@@ -16,7 +16,7 @@ static void faults() {
         auto e = wasmModule(body, 2);
         const Match* matches;
         try {
-            return std::to_string(e->evaluate(0, Tick{}, matches));
+            return std::to_string(e->evaluate(0, Values{}, matches));
         } catch (const std::runtime_error& x) {
             return x.what();
         }
@@ -43,7 +43,7 @@ static void repeated() {
     Orders orders;
     Engine engine(rules, lists, *e, orders);
     engine.startDay(2026, 1, 2);
-    engine.onTick(localNanos(2026, 1, 2, 10 * 60, "Europe/Stockholm"), 0, Tick{});
+    engine.onUpdate(localNanos(2026, 1, 2, 10 * 60, "Europe/Stockholm"), 0, Values{});
     check(orders.list.size() == 1, "a repeated match sent " + std::to_string(orders.list.size()) + " orders");
 }
 
@@ -58,7 +58,7 @@ static void faultyBits() {
         Orders orders;
         Engine engine(rules, lists, e, orders);
         engine.startDay(2026, 1, 2);
-        engine.onTick(localNanos(2026, 1, 2, 10 * 60, "Europe/Stockholm"), 0, Tick{});
+        engine.onUpdate(localNanos(2026, 1, 2, 10 * 60, "Europe/Stockholm"), 0, Values{});
         return orders.list.size();
     };
     check(run("3") == 2, "two rules");

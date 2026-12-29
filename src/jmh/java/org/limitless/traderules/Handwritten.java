@@ -4,10 +4,10 @@ package org.limitless.traderules;
 public final class Handwritten {
     private Handwritten() { }
 
-    private static final long M = Tick.MISSING, SCALE = Rule.SCALE;
+    private static final long M = Values.MISSING, SCALE = Rule.SCALE;
 
     private abstract static class BuyAtLast implements Evaluator {
-        @Override public final long limit(Tick t, long tickSize) {
+        @Override public final long limit(Values t, long tickSize) {
             return t.last == M ? M : Evaluator.round(t.last * SCALE, tickSize, true);
         }
     }
@@ -15,12 +15,12 @@ public final class Handwritten {
     public static final class Small extends BuyAtLast {
         private final long factor;
         public Small(long factor) { this.factor = factor; }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.last != M && t.vwap != M && t.last * SCALE < t.vwap * factor;
         }
     }
 
-    private static boolean rest(Tick t) {
+    private static boolean rest(Values t) {
         return t.spread != M && t.spread <= 1_000 && t.position != M && t.position < 5_000
                 && t.volume != M && t.volume > 100_000;
     }
@@ -28,7 +28,7 @@ public final class Handwritten {
     public static final class Medium extends BuyAtLast {
         private final long factor;
         public Medium(long factor) { this.factor = factor; }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.last != M && t.vwap != M && t.last * SCALE < t.vwap * factor && rest(t);
         }
     }
@@ -42,7 +42,7 @@ public final class Handwritten {
             this.c = c;
             this.d = d;
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             if (t.last == M || t.vwap == M) return false;
             long last = t.last * SCALE;
             return last < t.vwap * a && rest(t) || last < t.vwap * b && rest(t)
@@ -65,13 +65,13 @@ public final class Handwritten {
     }
 
     private abstract static class Buy implements Evaluator {
-        @Override public final long limit(Tick t, long tickSize) {
+        @Override public final long limit(Values t, long tickSize) {
             return t.ask == M ? M : Evaluator.round(t.ask * SCALE, tickSize, true);
         }
     }
 
     private abstract static class Sell implements Evaluator {
-        @Override public final long limit(Tick t, long tickSize) {
+        @Override public final long limit(Values t, long tickSize) {
             return t.bid == M ? M : Evaluator.round(t.bid * SCALE, tickSize, false);
         }
     }
@@ -83,7 +83,7 @@ public final class Handwritten {
             spread = n.spread();
             position = n.position();
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.last != M && t.vwap != M && t.last * SCALE < t.vwap * below && t.spread != M && t.spread <= spread
                     && t.position != M && t.position < position;
         }
@@ -95,7 +95,7 @@ public final class Handwritten {
             above = n.above();
             position = n.position();
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.last != M && t.vwap != M && t.last * SCALE > t.vwap * above && t.position != M && t.position > position;
         }
     }
@@ -106,7 +106,7 @@ public final class Handwritten {
             price = n.price();
             volume = n.volume();
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.bid != M && t.bid >= price && t.volume != M && t.volume > volume && t.spread != M && t.spread <= 500;
         }
     }
@@ -118,7 +118,7 @@ public final class Handwritten {
             price = n.price();
             below = n.below();
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.position != M && t.position < position && (t.ask != M && t.ask <= price
                     || t.last != M && t.vwap != M && t.last * SCALE < t.vwap * below);
         }
@@ -130,7 +130,7 @@ public final class Handwritten {
             spread = n.spread();
             volume = n.volume();
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.spread != M && t.spread >= spread && t.last != M && t.vwap != M && t.last < t.vwap
                     && t.volume != M && t.volume > volume;
         }
@@ -142,7 +142,7 @@ public final class Handwritten {
             below = n.below();
             position = n.position();
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.last != M && t.vwap != M && t.last * SCALE <= t.vwap * below && t.position != M && t.position < position;
         }
     }
@@ -154,7 +154,7 @@ public final class Handwritten {
             above = n.above();
             spread = n.spread();
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             if (t.last == M || t.vwap == M) return false;
             long last = t.last * SCALE;
             return (last < t.vwap * below || last > t.vwap * above) && t.spread != M && t.spread <= spread;
@@ -168,7 +168,7 @@ public final class Handwritten {
             volume = n.volume();
             position = n.position();
         }
-        @Override public boolean test(Tick t) {
+        @Override public boolean test(Values t) {
             return t.ask != M && t.ask < price && t.volume != M && t.volume > volume && t.position != M && t.position < position;
         }
     }

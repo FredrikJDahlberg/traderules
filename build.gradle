@@ -14,7 +14,7 @@ sourceSets {
         compileClasspath += main.output
         runtimeClasspath += main.output
     }
-    // The tests also check the benchmarks' rules, ticks and handwritten versions.
+    // The tests also check the benchmarks' rules, updates and handwritten versions.
     test {
         compileClasspath += jmh.output
         runtimeClasspath += jmh.output
@@ -22,12 +22,16 @@ sourceSets {
 }
 
 configurations {
+    sbeTool
     jmhImplementation.extendsFrom implementation
 }
 
 dependencies {
     antlr 'org.antlr:antlr4:4.13.2'
     implementation 'org.antlr:antlr4-runtime:4.13.2'
+    implementation 'org.limitless:orderbook'  // from the folder beside this one, see settings.gradle
+    implementation 'org.agrona:agrona:2.7.2'
+    sbeTool 'uk.co.real-logic:sbe-all:1.42.1'
     jmhImplementation 'org.openjdk.jmh:jmh-core:1.37'
     jmhAnnotationProcessor 'org.openjdk.jmh:jmh-generator-annprocess:1.37'
 }
@@ -36,6 +40,22 @@ generateGrammarSource {
     arguments += ['-Werror', '-no-listener', '-package', 'org.limitless.traderules']
     outputDirectory = file("${layout.buildDirectory.get().asFile}/generated-src/antlr/main/org/limitless/traderules")
 }
+
+// The messages of the rule service. The C++ version is made from the same schema with the same tool.
+def openInternals = '--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED'  // Agrona's UnsafeBuffer needs it
+tasks.register('generateSbe', JavaExec) {
+    def schema = file('src/main/sbe/sbe-traderules.xml')
+    def generated = layout.buildDirectory.dir('generated-src/sbe')
+    classpath = configurations.sbeTool
+    mainClass = 'uk.co.real_logic.sbe.SbeTool'
+    jvmArgs openInternals
+    systemProperties 'sbe.output.dir': generated.get().asFile, 'sbe.target.language': 'Java', 'sbe.java.generate.interfaces': 'false',
+            'sbe.validation.stop.on.error': 'true', 'sbe.validation.warnings.fatal': 'true'
+    args schema
+    inputs.file schema
+    outputs.dir generated
+}
+sourceSets.main.java.srcDir tasks.named('generateSbe')
 
 tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['-Xlint:all,-serial,-processing'] }
 
@@ -52,7 +72,26 @@ def rulesTest = tasks.register('rulesTest', JavaExec) {
     systemProperty 'golden', golden
     doFirst { golden.mkdirs() }
 }
-tasks.named('check') { dependsOn rulesTest }
+def serviceTest = tasks.register('serviceTest', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.limitless.traderules.RuleServiceTest'
+    enableAssertions = true
+    jvmArgs openInternals
+    if (project.hasProperty('seed')) args project.property('seed')
+    def golden = layout.buildDirectory.dir('golden').get().asFile
+    systemProperty 'golden', golden
+    doFirst { golden.mkdirs() }
+}
+tasks.named('check') { dependsOn rulesTest, serviceTest }
+
+// The rule service's latency. Also writes the messages for the C++ version's service_bench.
+tasks.register('serviceBench', JavaExec) {
+    dependsOn rulesTest
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.limitless.traderules.ServiceBench'
+    jvmArgs openInternals
+    args layout.buildDirectory.dir('golden').get().asFile
+}
 
 // gradle jmh -Pargs="Scale -f 3"
 tasks.register('jmh', JavaExec) {

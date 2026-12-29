@@ -7,7 +7,7 @@
 
 /// Generates WebAssembly text from the rules and runs it with wasmtime.
 ///
-/// Memory: the tick at 0, the matches from MATCHES, then the rules' numbers. The host writes the tick and reads the
+/// Memory: the values at 0, the matches from MATCHES, then the rules' numbers. The host writes the values and reads the
 /// matches; the module has no imports, so it can reach nothing else.
 ///
 /// As in the Java compiler, "not" is pushed down to the comparisons and every comparison also requires its values to
@@ -65,8 +65,8 @@ struct Generator {
     std::string rule(const Rule& r) {
         std::string test = condition(r.when, false), scaled = value(r.limit);
         std::string limit = "(if (result i64) " + present(r.limit, "(i32.const 1)") + " (then (i64.mul (call " +
-                            (r.buy ? "$down " : "$up ") + scaled + " (i64.mul (local.get $tick) (i64.const " + std::to_string(SCALE) +
-                            "))) (local.get $tick))) (else (i64.const " + std::to_string(MISSING) + ")))";
+                            (r.buy ? "$down " : "$up ") + scaled + " (i64.mul (local.get $tickSize) (i64.const " + std::to_string(SCALE) +
+                            "))) (local.get $tickSize))) (else (i64.const " + std::to_string(MISSING) + ")))";
         return "(if " + test + " (then (i64.store (local.get $out) (local.get $index)) (i64.store offset=8 (local.get $out) " + limit +
                ") (local.set $out (i32.add (local.get $out) (i32.const 16)))))";
     }
@@ -98,7 +98,7 @@ struct Wasm : Evaluator {
     uint8_t* memory;
     int64_t tickSize;
 
-    int evaluate(int instrument, const Tick& t, const Match*& matches) override {
+    int evaluate(int instrument, const Values& t, const Match*& matches) override {
         std::memcpy(memory, &t, sizeof t);
         int32_t out = MATCHES;
         for (const Call& c : calls[instrument]) {
@@ -128,7 +128,7 @@ struct Wasm : Evaluator {
     }
 };
 
-const std::string PARAMETERS = "(param $out i32) (param $tick i64) (param $index i64) (param $n i32) (param $count i32) (result i32)";
+const std::string PARAMETERS = "(param $out i32) (param $tickSize i64) (param $index i64) (param $n i32) (param $count i32) (result i32)";
 
 }  // namespace
 
@@ -145,7 +145,7 @@ std::unique_ptr<Evaluator> wasm(const std::vector<Rule>& rules, const RuleLists&
         std::string code = g.rule(rules[i]);
         numbers[i] = g.numbers;
         if (!shared) {
-            functions += "  (func $r" + std::to_string(i) + " (param $out i32) (param $tick i64) (param $index i64) (result i32)" +
+            functions += "  (func $r" + std::to_string(i) + " (param $out i32) (param $tickSize i64) (param $index i64) (result i32)" +
                          g.locals() + g.loads() + "\n    " + code + "\n    (local.get $out))\n";
             continue;
         }
@@ -162,7 +162,7 @@ std::unique_ptr<Evaluator> wasm(const std::vector<Rule>& rules, const RuleLists&
             functions += "  (func (export \"i" + std::to_string(i) + "\") " + PARAMETERS + "\n";
             for (size_t k = 0; k < lists[i].size(); k++)
                 functions += "    (local.set $out (call $r" + std::to_string(lists[i][k]) +
-                             " (local.get $out) (local.get $tick) (i64.const " + std::to_string(k) + ")))\n";
+                             " (local.get $out) (local.get $tickSize) (i64.const " + std::to_string(k) + ")))\n";
             functions += "    (local.get $out))\n";
         }
 

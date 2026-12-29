@@ -26,6 +26,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      # A private repository, which the builds expect in a folder beside this one.
+      - uses: actions/checkout@v7
+        with:
+          repository: FredrikJDahlberg/orderbook
+          ssh-key: ${{ secrets.ORDERBOOK_KEY }}  # a read-only deploy key of that repository
+          path: orderbook
+      - run: mv orderbook ..
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -73,9 +80,9 @@ jobs:
           cmake "${options[@]}" -B build/cpp
           cmake --build build/cpp -j "$(nproc)"
           cmake "${options[@]}" -B build/cpp-checked -DCHECKED=ON
-          cmake --build build/cpp-checked --target replay -j "$(nproc)"
+          cmake --build build/cpp-checked --target replay service_test -j "$(nproc)"
       - name: C++ tests
         run: ctest --test-dir build/cpp -j "$(nproc)" --output-on-failure
       # Stops at memory faults and undefined behaviour, also in the generated code.
       - name: Checked replay of simulated trading days
-        run: ctest --test-dir build/cpp-checked -R replay -j "$(nproc)" --output-on-failure
+        run: ctest --test-dir build/cpp-checked -R "replay|service" -j "$(nproc)" --output-on-failure

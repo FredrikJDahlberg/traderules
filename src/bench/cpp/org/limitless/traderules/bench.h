@@ -36,13 +36,13 @@ struct Sink {
 template <class Engine>
 struct Run {
     Engine& engine;
-    const std::vector<Tick>& ticks;
+    const std::vector<Values>& updates;
     int instruments, batch;
     int64_t step, time = 1, end = 0;
     int day = 0;
     size_t next = 0;
 
-    /// Starts a new day if the coming ticks would pass the window's end. Not part of the measured time.
+    /// Starts a new day if the coming updates would pass the window's end. Not part of the measured time.
     void prepare() {
         if (time + batch * step <= end) return;
         day++;
@@ -56,9 +56,9 @@ struct Run {
             prepare();
             int64_t start = now();
             for (int i = 0; i < batch; i++) {
-                engine.onTick(time, int(next % size_t(instruments)), ticks[next]);
+                engine.onUpdate(time, int(next % size_t(instruments)), updates[next]);
                 time += step;
-                next = (next + 1) & (ticks.size() - 1);
+                next = (next + 1) & (updates.size() - 1);
             }
             int64_t took = now() - start;
             if (samples) samples->push_back(took / batch);
@@ -79,19 +79,19 @@ int bench(int argc, char** argv, With with) {
         mixed ? workload::slurp(file + (size == "MIXED" ? ".rules" : ".reversed.rules")) : workload::texts(size, count, instruments),
         workload::names(instruments), "SEK");
     auto lists = listsOf(rules, instruments);
-    auto sample = mixed ? workload::ticksFrom(file + ".sample.bin") : std::vector<Tick>();
+    auto sample = mixed ? workload::updatesFrom(file + ".sample.bin") : std::vector<Values>();
     auto numbers = mixed ? workload::numbersFrom(file + ".numbers.bin") : std::vector<MixedNumbers>();
     int64_t t1 = now();
     with(
         version, size, rules, lists,
         [&](auto& evaluator) {
             int64_t t2 = now();
-            auto ticks = mixed ? workload::ticksFrom(file + ".bin") : workload::ticks(data, 4096);
+            auto updates = mixed ? workload::updatesFrom(file + ".bin") : workload::updates(data, 4096);
             Sink sink;
             Safety safety;
             Engine engine(rules, lists, evaluator, sink, argc == 10 ? &safety : nullptr);
-            // Rules may act once a minute, so with ticks a minute apart every rule fires on every tick.
-            Run run{engine, ticks, instruments, batch, data == "FIRES" ? 60'000'000'000LL * instruments : mixed ? 100'000'000 : 1'000};
+            // Rules may act once a minute, so with updates a minute apart every rule fires on every update.
+            Run run{engine, updates, instruments, batch, data == "FIRES" ? 60'000'000'000LL * instruments : mixed ? 100'000'000 : 1'000};
             std::vector<int64_t> samples(20'000'000);  // touched here, so that no page faults come between the samples
             samples.clear();
             run.go(std::atoll(argv[7]) * 1'000'000, nullptr);

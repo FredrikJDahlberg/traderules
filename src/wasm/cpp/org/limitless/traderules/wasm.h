@@ -7,7 +7,7 @@
 namespace org::limitless::traderules {
 
 enum class WasmMode {
-    OWN,       ///< A function per rule, with its numbers in the code. One call into the sandbox per tick.
+    OWN,       ///< A function per rule, with its numbers in the code. One call into the sandbox per update.
     SHARED,    ///< A function per shape of rule, looping over the rules' numbers. One call per run of rules of one shape.
     PER_RULE,  ///< As SHARED, but one call into the sandbox per rule, to show what the crossing costs.
 };

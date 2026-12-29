@@ -14,7 +14,7 @@ class Handwritten {
     std::vector<std::vector<int64_t>> factors;
     int64_t tickSize;
 
-    static bool rest(const Tick& t) {
+    static bool rest(const Values& t) {
         return t.spread != MISSING && t.spread <= 1'000 && t.position != MISSING && t.position < 5'000 && t.volume != MISSING &&
                t.volume > 100'000;
     }
@@ -26,7 +26,7 @@ public:
             for (int rule : list) f.insert(f.end(), all.begin() + rule * N, all.begin() + (rule + 1) * N);
         }
     }
-    bool test(int instrument, size_t i, const Tick& t) const {
+    bool test(int instrument, size_t i, const Values& t) const {
         if (t.last == MISSING || t.vwap == MISSING) return false;
         const int64_t* f = &factors[instrument][i * N];
         // Like the other versions, repeats the shared conditions for each offset.
@@ -34,7 +34,7 @@ public:
             if (t.last * SCALE < t.vwap * f[k] && (COMPARISONS == 1 || rest(t))) return true;
         return false;
     }
-    int64_t limit(int, size_t, const Tick& t) const { return t.last == MISSING ? MISSING : roundLimit(t.last * SCALE, tickSize, true); }
+    int64_t limit(int, size_t, const Values& t) const { return t.last == MISSING ? MISSING : roundLimit(t.last * SCALE, tickSize, true); }
 };
 
 /// The kind and the numbers of a mixed rule, as the Java tests write them.
@@ -56,7 +56,7 @@ public:
             for (int i : list) own.push_back(all.at(size_t(i)));
         }
     }
-    bool test(int instrument, size_t i, const Tick& t) const {
+    bool test(int instrument, size_t i, const Values& t) const {
         const MixedNumbers& n = rules[instrument][i];
         bool prices = t.last != MISSING && t.vwap != MISSING;
         auto spreadUpTo = [&](int64_t most) { return t.spread != MISSING && t.spread <= most; };
@@ -81,7 +81,7 @@ public:
                 return t.ask != MISSING && t.ask < n.price && volumeAbove() && positionBelow();
         }
     }
-    int64_t limit(int instrument, size_t i, const Tick& t) const {
+    int64_t limit(int instrument, size_t i, const Values& t) const {
         bool sell = sells(rules[instrument][i].shape);
         int64_t price = sell ? t.bid : t.ask;
         return price == MISSING ? MISSING : roundLimit(price * SCALE, tickSize, !sell);

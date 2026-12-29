@@ -8,7 +8,7 @@
 #include "org/limitless/traderules/handwritten.h"
 #include "org/limitless/traderules/interpreter.h"
 
-/// The benchmark's rules and ticks. They must equal those of Workload.java, which the test checks.
+/// The benchmark's rules and updates. They must equal those of Workload.java, which the test checks.
 namespace org::limitless::traderules::workload {
 
 const std::vector<std::string> SIZES = {"SMALL", "MEDIUM", "LARGE"}, DATA = {"FIRST_FAILS", "ALL_EVALUATED", "FIRES"};
@@ -68,17 +68,17 @@ inline std::vector<int64_t> longs(const std::string& path) {
     return v;
 }
 
-inline Tick tick(const int64_t* v) {
-    Tick t;
+inline Values values(const int64_t* v) {
+    Values t;
     for (int f = 0; f < FIELD_COUNT; f++) t.field(f) = v[f];
     return t;
 }
 
-inline std::vector<Tick> ticksFrom(const std::string& path) {
+inline std::vector<Values> updatesFrom(const std::string& path) {
     auto v = longs(path);
-    std::vector<Tick> ticks;
-    for (size_t i = 0; i < v.size(); i += FIELD_COUNT) ticks.push_back(tick(&v[i]));
-    return ticks;
+    std::vector<Values> updates;
+    for (size_t i = 0; i < v.size(); i += FIELD_COUNT) updates.push_back(values(&v[i]));
+    return updates;
 }
 
 inline std::vector<MixedNumbers> numbersFrom(const std::string& path) {
@@ -93,13 +93,13 @@ inline std::vector<MixedNumbers> numbersFrom(const std::string& path) {
 struct With {
     template <class Use>
     void operator()(const std::string& version, const std::string& size, const std::vector<Rule>& rules, const RuleLists& lists, Use use,
-                    const std::vector<Tick>& sample = {}, const std::vector<MixedNumbers>& numbers = {}) const {
+                    const std::vector<Values>& sample = {}, const std::vector<MixedNumbers>& numbers = {}) const {
         if (version == "INTERPRETED") {
             Interpreted e(rules, lists, TICK_SIZE);
             return use(e);
         }
         if (version == "NATIVE_BATCHED" || version == "NATIVE_BATCHED_SAMPLED") {
-            NativeBatched e(rules, lists, TICK_SIZE, version == "NATIVE_BATCHED" ? std::vector<Tick>() : sample);
+            NativeBatched e(rules, lists, TICK_SIZE, version == "NATIVE_BATCHED" ? std::vector<Values>() : sample);
             return use(e);
         }
         if (version == "NATIVE_SHARED") {
@@ -125,7 +125,7 @@ struct With {
 };
 constexpr With with;
 
-/// java.util.Random, so that both languages use the same ticks.
+/// java.util.Random, so that both languages use the same updates.
 class JavaRandom {
     uint64_t seed;
     int32_t bits(int n) {
@@ -144,11 +144,11 @@ public:
     }
 };
 
-/// Tick i is for instrument i % instruments.
-inline std::vector<Tick> ticks(const std::string& data, int count) {
+/// Update i is for instrument i % instruments.
+inline std::vector<Values> updates(const std::string& data, int count) {
     JavaRandom random(42);
-    std::vector<Tick> ticks(count);
-    for (Tick& t : ticks) {
+    std::vector<Values> updates(count);
+    for (Values& t : updates) {
         t.vwap = 1'000'000 + random.nextInt(1'000'000);
         t.last = data == "FIRST_FAILS" ? t.vwap + random.nextInt(10'000) : t.vwap * 9 / 10 - random.nextInt(10'000);
         t.spread = 100 * (1 + random.nextInt(10));
@@ -157,7 +157,7 @@ inline std::vector<Tick> ticks(const std::string& data, int count) {
         t.position = random.nextInt(5'000);
         t.volume = data == "FIRES" ? 100'001 + random.nextInt(1'000'000) : random.nextInt(100'001);
     }
-    return ticks;
+    return updates;
 }
 
 }  // namespace org::limitless::traderules::workload

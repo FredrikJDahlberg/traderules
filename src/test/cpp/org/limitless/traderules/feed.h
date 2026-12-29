@@ -8,7 +8,7 @@
 
 #include "org/limitless/traderules/rule.h"
 
-/// Ticks as text: a header, then a line per tick, in the order of time. An empty value is missing.
+/// Updates as text: a header, then a line per update, in the order of time. An empty value is missing.
 ///
 ///     time,instrument,last,bid,ask,spread,position,vwap,volume
 ///     2026-03-27T08:00:00.000000000Z,S0@XSTO,100.05,100.00,100.10,0.10,500,99.98,120000
@@ -20,7 +20,7 @@ namespace org::limitless::traderules::feed {
 struct Event {
     int64_t time;
     int instrument;
-    Tick tick;
+    Values values;
 };
 
 inline std::string number(int64_t v, bool price) {
@@ -90,11 +90,11 @@ inline const char* const COLUMNS[] = {"last", "bid", "ask", "spread", "position"
 inline void header(std::ostream& out) { out << "time,instrument,last,bid,ask,spread,position,vwap,volume\n"; }
 inline void write(std::ostream& out, const Event& e, const std::string& instrument) {
     out << timeText(e.time) << "," << instrument;
-    for (int f = 0; f < FIELD_COUNT; f++) out << "," << number(e.tick.field(f), isPrice(f));
+    for (int f = 0; f < FIELD_COUNT; f++) out << "," << number(e.values.field(f), isPrice(f));
     out << "\n";
 }
 
-/// Reads all ticks and numbers the instruments in the order that they appear.
+/// Reads all updates and numbers the instruments in the order that they appear.
 inline std::vector<Event> read(std::istream& in, std::map<std::string, int>& instruments) {
     auto cells = [](std::string line) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -112,7 +112,7 @@ inline std::vector<Event> read(std::istream& in, std::map<std::string, int>& ins
     auto names = cells(line);
     for (size_t i = 0; i < names.size(); i++) columns[names[i]] = i;
     for (std::string needed : {"time", "instrument", "last"})
-        if (!columns.count(needed)) throw std::runtime_error("the ticks have no column " + needed);
+        if (!columns.count(needed)) throw std::runtime_error("the updates have no column " + needed);
     std::vector<Event> events;
     for (size_t n = 2; std::getline(in, line); n++) {
         try {
@@ -122,13 +122,13 @@ inline std::vector<Event> read(std::istream& in, std::map<std::string, int>& ins
             if (!events.empty() && e.time < events.back().time) throw std::runtime_error("earlier than the line before");
             e.instrument = instruments.try_emplace(v[columns["instrument"]], int(instruments.size())).first->second;
             for (int f = 0; f < FIELD_COUNT; f++)
-                if (auto c = columns.find(COLUMNS[f]); c != columns.end()) e.tick.field(f) = number(v[c->second], isPrice(f));
-            if (!columns.count("spread") && e.tick.bid != MISSING && e.tick.ask != MISSING &&
-                __builtin_sub_overflow(e.tick.ask, e.tick.bid, &e.tick.spread))
-                e.tick.spread = MISSING;
+                if (auto c = columns.find(COLUMNS[f]); c != columns.end()) e.values.field(f) = number(v[c->second], isPrice(f));
+            if (!columns.count("spread") && e.values.bid != MISSING && e.values.ask != MISSING &&
+                __builtin_sub_overflow(e.values.ask, e.values.bid, &e.values.spread))
+                e.values.spread = MISSING;
             events.push_back(e);
         } catch (const std::runtime_error& x) {
-            throw std::runtime_error("ticks, line " + std::to_string(n) + ": " + x.what());
+            throw std::runtime_error("updates, line " + std::to_string(n) + ": " + x.what());
         }
     }
     return events;

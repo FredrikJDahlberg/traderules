@@ -68,14 +68,14 @@ inline void split(const Node& n, char kind, std::vector<const Node*>& out) {
     for (auto& p : n.parts) split(p, kind, out);
 }
 
-inline int64_t value(const Operand& o, int slot, const Tick& t, const std::vector<int64_t>& own) {
+inline int64_t value(const Operand& o, int slot, const Values& t, const std::vector<int64_t>& own) {
     int64_t number = slot == LITERAL ? SCALE : own[slot];
     if (o.field == CONSTANT) return number;
     int64_t v = t.field(o.field);
     return v == MISSING ? v : v * number;
 }
 
-inline bool holds(const Node& n, const Tick& t, const std::vector<int64_t>& own) {
+inline bool holds(const Node& n, const Values& t, const std::vector<int64_t>& own) {
     auto part = [&](auto& p) { return holds(p, t, own); };
     if (n.kind == '&') return std::all_of(n.parts.begin(), n.parts.end(), part);
     if (n.kind == '|') return std::any_of(n.parts.begin(), n.parts.end(), part);
@@ -91,7 +91,7 @@ protected:
     const Shape& shape;
     std::vector<const std::vector<int64_t>*> numbers;  // by rule of the batch, then slot
     std::vector<bool> varying;
-    const std::vector<Tick>& sample;
+    const std::vector<Values>& sample;
     std::vector<int64_t> shared;
     struct Column {
         int alternative, slot;
@@ -100,7 +100,7 @@ protected:
     std::vector<Column> columns;
     std::vector<std::vector<int>> orders;
 
-    Plan(const Rule& rule, const Shape& shape, std::vector<const std::vector<int64_t>*> n, const std::vector<Tick>& sample)
+    Plan(const Rule& rule, const Shape& shape, std::vector<const std::vector<int64_t>*> n, const std::vector<Values>& sample)
         : rule(rule), shape(shape), numbers(std::move(n)), varying(shape.numbers.size()), sample(sample) {
         for (size_t k = 0; k < varying.size(); k++)
             for (auto* v : numbers) varying[k] = varying[k] || (*v)[k] != (*numbers[0])[k];
@@ -127,7 +127,7 @@ protected:
         for (auto* p : parts)
             if (varies(*p)) each.push_back(p);
         // The inequality that leaves the fewest rules on the sample, or without one the first.
-        std::vector<const Tick*> typical;
+        std::vector<const Values*> typical;
         for (auto& t : sample)
             if (std::all_of(parts.begin(), parts.end(), [&](auto* p) { return varies(*p) || holds(*p, t, *numbers[0]); }))
                 typical.push_back(&t);
@@ -186,14 +186,14 @@ private:
 };
 
 /// Calls use(instrument, rule, shape, numbers, positions, sample) for each batch. The positions are in the instrument's
-/// list, and the sample has the instrument's own ticks, without values that would overflow.
+/// list, and the sample has the instrument's own updates, without values that would overflow.
 template <class Use>
-void forEachBatch(const std::vector<Rule>& rules, const RuleLists& lists, const std::vector<Tick>& sample, Use use) {
+void forEachBatch(const std::vector<Rule>& rules, const RuleLists& lists, const std::vector<Values>& sample, Use use) {
     std::vector<Shape> shapes;
     for (auto& r : rules) shapes.emplace_back(r);
     for (size_t instrument = 0; instrument < lists.size(); instrument++) {
         auto& list = lists[instrument];
-        std::vector<Tick> own;
+        std::vector<Values> own;
         for (size_t i = instrument; i < sample.size(); i += lists.size()) own.push_back(Safety().clean(sample[i]));
         std::map<std::string, std::vector<int>> groups;  // positions by shape
         for (size_t p = 0; p < list.size(); p++) groups[shapes[list[p]].text].push_back(int(p));

@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+    What the rule service reads and writes. Another system makes these messages from the market's and the firm's own.
+
+    Prices are whole numbers of 1/10,000 of the instrument's currency unit, quantities are in shares, and times are
+    nanoseconds since 1970. Changes only add: new fields at the end of a block with sinceVersion, and a higher version here.
+-->
+<sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
+                   package="org.limitless.traderules.sbe"
+                   id="280"
+                   version="0"
+                   semanticVersion="1.0"
+                   description="Input and orders of the rule service"
+                   byteOrder="littleEndian">
+    <types>
+        <composite name="messageHeader">
+            <type name="blockLength" primitiveType="uint16"/>
+            <type name="templateId" primitiveType="uint16"/>
+            <type name="schemaId" primitiveType="uint16"/>
+            <type name="version" primitiveType="uint16"/>
+        </composite>
+        <composite name="groupSizeEncoding">
+            <type name="blockLength" primitiveType="uint16"/>
+            <type name="numInGroup" primitiveType="uint16"/>
+        </composite>
+        <composite name="varString">
+            <type name="length" primitiveType="uint16"/>
+            <type name="varData" primitiveType="uint8" length="0" characterEncoding="UTF-8"/>
+        </composite>
+        <type name="CurrencyCode" primitiveType="char" length="3" characterEncoding="US-ASCII"/>
+        <type name="MarketCode" primitiveType="char" length="4" characterEncoding="US-ASCII"/>
+        <type name="Symbol" primitiveType="char" length="16" characterEncoding="US-ASCII"/>
+        <type name="Origin" primitiveType="uint32"
+              description="The desk or system that an order comes from, as set by the system before; 0 if it is not the firm's"/>
+        <enum name="Side" encodingType="uint8">
+            <validValue name="BUY">0</validValue>
+            <validValue name="SELL">1</validValue>
+        </enum>
+        <set name="Flags" encodingType="uint8">
+            <choice name="endOfEvent" description="The rules may be evaluated: no more messages belong to this event">0</choice>
+        </set>
+        <set name="TradeUse" encodingType="uint8">
+            <choice name="last" description="The trade sets the last price">0</choice>
+            <choice name="totals" description="The trade counts in the day's volume and VWAP">1</choice>
+        </set>
+    </types>
+
+    <!-- What there is to trade. These come before the rules are loaded; later ones are not used. -->
+
+    <sbe:message name="Currency" id="1">
+        <field name="currencyId" id="1" type="uint16"/>
+        <field name="code" id="2" type="CurrencyCode"/>
+    </sbe:message>
+
+    <!-- Comes after its currency. A tick size applies from its price up to the next one's. The first is from 0.
+         Without any, the limits of its orders are not rounded, which is then left to who takes them. -->
+    <sbe:message name="Instrument" id="2">
+        <field name="instrumentId" id="1" type="uint32"/>
+        <field name="currencyId" id="2" type="uint16"/>
+        <field name="market" id="3" type="MarketCode"/>
+        <field name="symbol" id="4" type="Symbol"/>
+        <group name="tickSizes" id="5" dimensionType="groupSizeEncoding">
+            <field name="fromPrice" id="6" type="int64"/>
+            <field name="tickSize" id="7" type="int64"/>
+        </group>
+    </sbe:message>
+
+    <!-- The market. -->
+
+    <!-- Opens the rules' windows and clears their counts, all books and the day's totals. Positions stay. -->
+    <sbe:message name="StartOfDay" id="3">
+        <field name="year" id="1" type="uint16"/>
+        <field name="month" id="2" type="uint8"/>
+        <field name="day" id="3" type="uint8"/>
+    </sbe:message>
+
+    <!-- The order numbers must differ between all instruments. -->
+    <sbe:message name="OrderAdded" id="4">
+        <field name="time" id="1" type="int64"/>
+        <field name="orderId" id="2" type="uint64"/>
+        <field name="price" id="3" type="int64"/>
+        <field name="quantity" id="4" type="int64"/>
+        <field name="instrumentId" id="5" type="uint32"/>
+        <field name="origin" id="6" type="Origin"/>
+        <field name="side" id="7" type="Side"/>
+        <field name="flags" id="8" type="Flags"/>
+    </sbe:message>
+
+    <!-- What was executed or cancelled of an order. The trade, if any, is a message of its own. -->
+    <sbe:message name="OrderReduced" id="5">
+        <field name="time" id="1" type="int64"/>
+        <field name="orderId" id="2" type="uint64"/>
+        <field name="quantity" id="3" type="int64"/>
+        <field name="instrumentId" id="4" type="uint32"/>
+        <field name="flags" id="5" type="Flags"/>
+    </sbe:message>
+
+    <sbe:message name="OrderRemoved" id="6">
+        <field name="time" id="1" type="int64"/>
+        <field name="orderId" id="2" type="uint64"/>
+        <field name="instrumentId" id="3" type="uint32"/>
+        <field name="flags" id="4" type="Flags"/>
+    </sbe:message>
+
+    <!-- The new order has the side and origin of the old one, and may have its number. -->
+    <sbe:message name="OrderReplaced" id="7">
+        <field name="time" id="1" type="int64"/>
+        <field name="orderId" id="2" type="uint64"/>
+        <field name="newOrderId" id="3" type="uint64"/>
+        <field name="price" id="4" type="int64"/>
+        <field name="quantity" id="5" type="int64"/>
+        <field name="instrumentId" id="6" type="uint32"/>
+        <field name="flags" id="7" type="Flags"/>
+    </sbe:message>
+
+    <!-- The position changes if one side is the firm's own. -->
+    <sbe:message name="Trade" id="8">
+        <field name="time" id="1" type="int64"/>
+        <field name="price" id="2" type="int64"/>
+        <field name="quantity" id="3" type="int64"/>
+        <field name="instrumentId" id="4" type="uint32"/>
+        <field name="buyOrigin" id="5" type="Origin"/>
+        <field name="sellOrigin" id="6" type="Origin"/>
+        <field name="use" id="7" type="TradeUse"/>
+        <field name="flags" id="8" type="Flags"/>
+    </sbe:message>
+
+    <!-- Takes back an earlier trade, with that trade's values. The last price stays. -->
+    <sbe:message name="TradeCancelled" id="9">
+        <field name="time" id="1" type="int64"/>
+        <field name="price" id="2" type="int64"/>
+        <field name="quantity" id="3" type="int64"/>
+        <field name="instrumentId" id="4" type="uint32"/>
+        <field name="buyOrigin" id="5" type="Origin"/>
+        <field name="sellOrigin" id="6" type="Origin"/>
+        <field name="use" id="7" type="TradeUse"/>
+        <field name="flags" id="8" type="Flags"/>
+    </sbe:message>
+
+    <!-- The firm's own position, negative if short. It is missing until this comes. -->
+    <sbe:message name="Position" id="10">
+        <field name="time" id="1" type="int64"/>
+        <field name="quantity" id="2" type="int64"/>
+        <field name="instrumentId" id="3" type="uint32"/>
+        <field name="flags" id="4" type="Flags"/>
+    </sbe:message>
+
+    <!-- Messages were lost, or the service starts during the day. Clears all that is known of the instrument, and its values
+         are missing until MarketComplete. In between come its orders, DayTotals and Position. -->
+    <sbe:message name="MarketReset" id="11">
+        <field name="time" id="1" type="int64"/>
+        <field name="instrumentId" id="2" type="uint32"/>
+        <field name="flags" id="3" type="Flags"/>
+    </sbe:message>
+
+    <sbe:message name="MarketComplete" id="12">
+        <field name="time" id="1" type="int64"/>
+        <field name="instrumentId" id="2" type="uint32"/>
+        <field name="flags" id="3" type="Flags"/>
+    </sbe:message>
+
+    <!-- The trades of the day so far. Replaces what was known. -->
+    <sbe:message name="DayTotals" id="13">
+        <field name="time" id="1" type="int64"/>
+        <field name="last" id="2" type="int64" presence="optional" description="The last price; null if there is none"/>
+        <field name="volume" id="3" type="int64"/>
+        <field name="turnover" id="4" type="int64" description="The sum of price times quantity"/>
+        <field name="instrumentId" id="5" type="uint32"/>
+        <field name="flags" id="6" type="Flags"/>
+    </sbe:message>
+
+    <!-- The service's own orders. After a restart it reads those of the day, to know what each rule has sent. -->
+
+    <sbe:message name="NewOrder" id="20">
+        <field name="time" id="1" type="int64" description="Of the event that the order answers"/>
+        <field name="orderRef" id="2" type="uint64" description="From 1 each day, without gaps"/>
+        <field name="limitPrice" id="3" type="int64"/>
+        <field name="quantity" id="4" type="int64"/>
+        <field name="instrumentId" id="5" type="uint32"/>
+        <field name="side" id="6" type="Side"/>
+        <data name="rule" id="7" type="varString"/>
+    </sbe:message>
+</sbe:messageSchema>

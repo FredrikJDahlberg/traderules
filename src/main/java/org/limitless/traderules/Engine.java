@@ -5,7 +5,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Runs the rules of each instrument on its ticks. Single-threaded, and allocates nothing per tick. */
+/** Runs the rules of each instrument on its updates. Single-threaded, and allocates nothing per update. */
 public final class Engine implements RuleRunner {
     public interface OrderSink {
         void order(int rule, int instrument, boolean buy, long quantity, long limit);
@@ -18,10 +18,12 @@ public final class Engine implements RuleRunner {
         final boolean buy;
         final long quantity, spacing;
         final int daily;
+        final TickSizes tickSizes;  // or null if the limits are already rounded
         long from, to, earliest;
         int sent;
 
-        Active(int id, Rule rule, Evaluator evaluator) {
+        Active(int id, Rule rule, Evaluator evaluator, TickSizes tickSizes) {
+            this.tickSizes = tickSizes;
             this.id = id;
             this.rule = rule;
             this.evaluator = evaluator;
@@ -38,11 +40,16 @@ public final class Engine implements RuleRunner {
             sent = 0;
         }
 
-        /** A refused order does not count as sent, so the rule may try again on the next tick. */
-        void send(long time, Tick t, long limit, Safety safety, OrderSink sink) {
-            if (safety != null && !safety.allows(quantity, limit, t)) return;
+        void sent(long time) {
             sent++;
             earliest = time + spacing;
+        }
+
+        /** A refused order does not count as sent, so the rule may try again on the next update. */
+        void send(long time, Values t, long limit, Safety safety, OrderSink sink) {
+            if (tickSizes != null) limit = tickSizes.round(limit, buy);
+            if (safety != null && !safety.allows(quantity, limit, t)) return;
+            sent(time);
             sink.order(id, t.instrument, buy, quantity, limit);
         }
     }
@@ -62,7 +69,7 @@ public final class Engine implements RuleRunner {
         this.tickSize = tickSize;
         this.sink = sink;
         byInstrument = lists(rules, instruments).stream()
-                .map(l -> l.stream().map(i -> new Active(i, rules.get(i), evaluators[i])).toArray(Active[]::new)).toArray(Active[][]::new);
+                .map(l -> l.stream().map(i -> new Active(i, rules.get(i), evaluators[i], null)).toArray(Active[]::new)).toArray(Active[][]::new);
     }
 
     /** For each instrument, the numbers of its rules. */
@@ -79,10 +86,16 @@ public final class Engine implements RuleRunner {
             for (Active a : rules) a.startDay(day);
     }
 
+    @Override public void sent(int rule, int instrument, long time) { sent(byInstrument[instrument], rule, time); }
+
+    static void sent(Active[] rules, int rule, long time) {
+        for (Active a : rules) if (a.id == rule) a.sent(time);
+    }
+
     public static long nanos(ZonedDateTime t) { return t.toEpochSecond() * 1_000_000_000L; }
 
-    /** The window includes its start and excludes its end. The time is the tick's own. */
-    @Override public void onTick(long time, Tick t) {
+    /** The window includes its start and excludes its end. The time is the update's own. */
+    @Override public void onUpdate(long time, Values t) {
         if (safety != null) {
             if (safety.stopped()) return;
             t = safety.clean(t);
@@ -91,7 +104,7 @@ public final class Engine implements RuleRunner {
             if (a.sent >= a.daily || time < a.from || time >= a.to || time < a.earliest) continue;
             if (!a.evaluator.test(t)) continue;
             long limit = a.evaluator.limit(t, tickSize);
-            if (limit == Tick.MISSING) continue;
+            if (limit == Values.MISSING) continue;
             a.send(time, t, limit, safety, sink);
         }
     }

@@ -6,7 +6,7 @@
 #include "org/limitless/traderules/plan.h"
 #include "org/limitless/traderules/sandbox.h"
 
-/// Memory: the tick at 0, a bit per rule from BITS, a limit per rule, and then for each batch a header and its numbers.
+/// Memory: the values at 0, a bit per rule from BITS, a limit per rule, and then for each batch a header and its numbers.
 /// The header holds the number of rules, the shared numbers, and the addresses of the arrays, 8 bytes each.
 namespace org::limitless::traderules {
 
@@ -20,7 +20,7 @@ namespace {
 using namespace batching;
 
 const char* const NAMES[] = {"$last", "$bid", "$ask", "$spread", "$position", "$vwap", "$volume"};
-const char* const PARAMETERS = "(param $list i32) (param $count i32) (param $tick i64) (result i32)";
+const char* const PARAMETERS = "(param $list i32) (param $count i32) (param $tickSize i64) (result i32)";
 
 std::string str(int64_t v) { return std::to_string(v); }
 
@@ -40,7 +40,7 @@ class Generator : public Plan {
 public:
     std::string code;
 
-    Generator(const Rule& rule, const Shape& shape, std::vector<const std::vector<int64_t>*> n, const std::vector<Tick>& sample)
+    Generator(const Rule& rule, const Shape& shape, std::vector<const std::vector<int64_t>*> n, const std::vector<Values>& sample)
         : Plan(rule, shape, std::move(n), sample) {
         std::vector<const Node*> alternatives;
         split(shape.when, '|', alternatives);
@@ -63,7 +63,8 @@ public:
             loads += std::string(" (local.set ") + NAMES[f] + " (i64.load offset=" + str(8 * f) + " (i32.const 0)))";
         }
         code =
-            "(type $batch) (param $d i32) (param $tick i64) (result i32) (local $n i32) (local $left i32) (local $step i32) (local $low "
+            "(type $batch) (param $d i32) (param $tickSize i64) (result i32) (local $n i32) (local $left i32) (local $step i32) (local "
+            "$low "
             "i32) (local $high i32) (local $m i32) (local $atEnd "
             "i32)"
             " (local $all i32) (local $i i32) (local $p i32) (local $atStart i32) (local $any i32) (local $limit i64)" +
@@ -172,7 +173,7 @@ private:
         const Operand& l = rule.limit;
         std::string scaled = value(l, shape.limitSlot, a, "(local.get $i)");
         std::string limit = "(i64.mul (call " + std::string(rule.buy ? "$down " : "$up ") + scaled +
-                            " (i64.mul (local.get $tick) (i64.const " + str(SCALE) + "))) (local.get $tick))";
+                            " (i64.mul (local.get $tickSize) (i64.const " + str(SCALE) + "))) (local.get $tickSize))";
         if (l.field != CONSTANT)
             limit = "(if (result i64) (i64.eq " + get(l.field) + " (i64.const " + str(MISSING) + ")) (then (i64.const " + str(MISSING) +
                     ")) (else " + limit + "))";
@@ -206,7 +207,7 @@ void replaceAll(std::string& s, const std::string& from, const std::string& to) 
 
 Batched::~Batched() = default;
 
-Batched::Batched(const std::vector<Rule>& rules, const RuleLists& lists, int64_t tickSize, const std::vector<Tick>& sample)
+Batched::Batched(const std::vector<Rule>& rules, const RuleLists& lists, int64_t tickSize, const std::vector<Values>& sample)
     : tickSize(tickSize) {
     size_t longest = 1;
     for (auto& l : lists) longest = std::max(longest, l.size());
@@ -218,7 +219,7 @@ Batched::Batched(const std::vector<Rule>& rules, const RuleLists& lists, int64_t
     std::vector<std::vector<int64_t>> batches(lists.size());
     forEachBatch(
         rules, lists, sample,
-        [&](size_t instrument, const Rule& rule, const Shape& shape, auto& numbers, auto& positions, const std::vector<Tick>& own) {
+        [&](size_t instrument, const Rule& rule, const Shape& shape, auto& numbers, auto& positions, const std::vector<Values>& own) {
             Generator g(rule, shape, numbers, own);
             auto [kind, added] = kinds.try_emplace(g.code, int(kinds.size()));
             if (added) {
@@ -239,7 +240,7 @@ Batched::Batched(const std::vector<Rule>& rules, const RuleLists& lists, int64_t
     (block $end (loop $next
       (br_if $end (i32.eqz (local.get $count)))
       (local.set $any (i32.or (local.get $any)
-        (call_indirect (type $batch) (i32.load offset=4 (local.get $list)) (local.get $tick) (i32.load (local.get $list)))))
+        (call_indirect (type $batch) (i32.load offset=4 (local.get $list)) (local.get $tickSize) (i32.load (local.get $list)))))
       (local.set $list (i32.add (local.get $list) (i32.const 8)))
       (local.set $count (i32.sub (local.get $count) (i32.const 1)))
       (br $next)))
@@ -261,7 +262,7 @@ Batched::Batched(const std::string& body, int rules) : tickSize(100), limitsAt(l
     function = std::make_unique<Call>(Call{0, 0, sandbox->get("run").of.func});
 }
 
-bool Batched::evaluate(int instrument, const Tick& t) {
+bool Batched::evaluate(int instrument, const Values& t) {
     std::memcpy(memory, &t, sizeof t);
     wasmtime_val_raw_t v[3];
     v[0].i32 = calls[instrument].batches;

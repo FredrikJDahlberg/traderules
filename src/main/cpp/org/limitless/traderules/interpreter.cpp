@@ -4,7 +4,7 @@
 
 namespace org::limitless::traderules {
 
-Interpreted::Truth Interpreted::eval(const Condition& c, const Tick& t) {
+Interpreted::Truth Interpreted::eval(const Condition& c, const Values& t) {
     switch (c.kind) {
         case Condition::OR: {
             Truth r = FALSE;

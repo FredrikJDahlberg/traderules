@@ -52,15 +52,15 @@ public:
 
     void filled(int instrument, bool buy, int64_t quantity) { instruments[size_t(instrument)].position += buy ? quantity : -quantity; }
 
-    /// Calls use(event) for about the given number of ticks. The position in a tick has the orders filled so far.
+    /// Calls use(event) for about the given number of updates. The position in an update has the orders filled so far.
     template <class Use>
-    void day(int year, int month, int date, int64_t ticks, Use use) {
+    void day(int year, int month, int date, int64_t updates, Use use) {
         for (Instrument& i : instruments) {
             i.last = price + price * (upTo(4'001) - 2'000) / 100'000;
             i.volume = i.position = 0;
             i.traded = 0;
         }
-        // At each edge of a window every instrument has a tick, and one the nanosecond before.
+        // At each edge of a window every instrument has an update, and one the nanosecond before.
         std::vector<int64_t> edges;
         for (auto& [minute, zone] : windows) {
             int64_t at = localNanos(year, month, date, minute, zone);
@@ -68,20 +68,20 @@ public:
         }
         std::sort(edges.begin(), edges.end());
         constexpr int64_t MINUTE = 60'000'000'000;
-        int64_t time = edges.front() - 5 * MINUTE, step = (edges.back() + 10 * MINUTE - time) / ticks;
+        int64_t time = edges.front() - 5 * MINUTE, step = (edges.back() + 10 * MINUTE - time) / updates;
         size_t edge = 0;
-        for (int64_t k = 0; k < ticks; k++) {
+        for (int64_t k = 0; k < updates; k++) {
             time += upTo(2 * step);
             for (; edge < edges.size() && edges[edge] <= time; edge++)
-                for (size_t i = 0; i < instruments.size(); i++) use(feed::Event{edges[edge], int(i), tick(instruments[i])});
+                for (size_t i = 0; i < instruments.size(); i++) use(feed::Event{edges[edge], int(i), values(instruments[i])});
             auto n = int64_t(instruments.size());
             int64_t i = std::min(upTo(n), upTo(n));
-            use(feed::Event{time, int(i), tick(instruments[size_t(i)])});
+            use(feed::Event{time, int(i), values(instruments[size_t(i)])});
         }
     }
 
 private:
-    Tick tick(Instrument& i) {
+    Values values(Instrument& i) {
         i.last += i.last * (upTo(2'001) - 1'000) / 1'000'000;
         if (upTo(2'000) == 0) i.last += i.last * (upTo(201) - 100) / 1'000;  // a jump of up to 10 %
         i.last = std::max<int64_t>(i.last, 100);
@@ -90,7 +90,7 @@ private:
             i.volume += shares;
             i.traded += __int128(shares) * i.last;
         }
-        Tick t;
+        Values t;
         int64_t spread = 100 * (1 + upTo(15));
         t.bid = i.last - spread / 2;
         t.ask = t.bid + spread;

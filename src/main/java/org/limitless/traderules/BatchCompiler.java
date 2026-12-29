@@ -12,7 +12,7 @@ import org.limitless.traderules.Rule.*;
  * The condition is split at its outer "or"s, and each alternative at its outer "and"s. For each alternative:
  * 1. what is the same for all rules of the batch is checked once;
  * 2. the rules are sorted by a number that differs between them in an inequality, which is then true for the rules at
- *    one end only. If there are several such inequalities, it is the one that leaves the fewest rules on sample ticks,
+ *    one end only. If there are several such inequalities, it is the one that leaves the fewest rules on sample updates,
  *    or without a sample the first. In a small batch the loop starts at that end and stops at the first rule for which it is
  *    false. In a large one that rule is found by binary search, which saves the comparison for each rule before it;
  * 3. what remains is checked for each of the rules visited.
@@ -82,7 +82,7 @@ public final class BatchCompiler {
 
     private final Rule rule;
     private final Shape shape;
-    private final List<Tick> sample;
+    private final List<Values> sample;
     private final long[][] numbers;  // by rule of the batch, then slot
     private final boolean[] varies;
     private final Map<Long, Integer> shared = new LinkedHashMap<>();
@@ -95,7 +95,7 @@ public final class BatchCompiler {
     private boolean inMethod;
     private final String code;
 
-    private BatchCompiler(Rule rule, Shape shape, long[][] numbers, List<Tick> sample) {
+    private BatchCompiler(Rule rule, Shape shape, long[][] numbers, List<Values> sample) {
         this.sample = sample;
         this.rule = rule;
         this.shape = shape;
@@ -108,9 +108,9 @@ public final class BatchCompiler {
 
     /**
      * For each instrument, its batches. The lists hold the numbers of each instrument's rules. The sample may be empty;
-     * otherwise it should be typical ticks, such as the day before's, and only affects speed.
+     * otherwise it should be typical updates, such as the day before's, and only affects speed.
      */
-    public static Batch[][] compile(List<Rule> rules, List<List<Integer>> lists, Tick[] sample) {
+    public static Batch[][] compile(List<Rule> rules, List<List<Integer>> lists, Values[] sample) {
         var samples = Arrays.stream(sample).map(Safety::cleanCopy).collect(Collectors.groupingBy(t -> t.instrument));
         var shapes = rules.stream().map(Shape::new).toList();
         var kinds = new LinkedHashMap<String, Integer>();
@@ -171,7 +171,7 @@ public final class BatchCompiler {
         }
         b.append("    public NAME(int n, long[] s, long[][] c, int[][] p) {").append(set).append(" }\n");
         String loads = fields.stream().map(f -> "      final long " + f + " = t." + f + ";\n").collect(Collectors.joining());
-        String parameters = "(Tick t, long tickSize, long[] bits, long[] limits) {\n      boolean any = false;\n";
+        String parameters = "(Values t, long tickSize, long[] bits, long[] limits) {\n      boolean any = false;\n";
         var groups = RuleCompiler.groups(blocks);
         b.append("    public boolean evaluate").append(parameters);
         if (groups.size() == 1) {
@@ -183,7 +183,7 @@ public final class BatchCompiler {
         for (int g = 0; groups.size() > 1 && g < groups.size(); g++)
             b.append("    private boolean g").append(g).append(parameters).append(loads).append(String.join("", groups.get(g))).append("      return any;\n    }\n");
         for (int m = 0; m < methods.size(); m++)
-            b.append("    private boolean x").append(m).append("(Tick t, int i) {\n").append(loads).append("      return ").append(methods.get(m)).append(";\n    }\n");
+            b.append("    private boolean x").append(m).append("(Values t, int i) {\n").append(loads).append("      return ").append(methods.get(m)).append(";\n    }\n");
         return b.toString();
     }
 
@@ -244,7 +244,7 @@ public final class BatchCompiler {
         String rest = comparisons(each) > INLINE_UP_TO ? condition(all(each), a, "i") : each.stream().map(p -> p.kind == '?' ? compare(p, a, "i") : condition(p, a, "i")).collect(Collectors.joining(" && "));
         Operand l = rule.limit();
         String limit = value(l, shape.limitSlot, a, "i");
-        limit = (l.field() == Rule.CONSTANT ? "" : name(l.field()) + " == Tick.MISSING ? Tick.MISSING : ") + "Evaluator.round(" + limit + ", tickSize, " + rule.buy() + ")";
+        limit = (l.field() == Rule.CONSTANT ? "" : name(l.field()) + " == Values.MISSING ? Values.MISSING : ") + "Evaluator.round(" + limit + ", tickSize, " + rule.buy() + ")";
         boolean ownLimit = varies(shape.limitSlot);
         b.append("      x: {\n");
         if (!once.isEmpty()) b.append("        if (!(").append(String.join(" && ", once)).append(")) break x;\n");
@@ -257,19 +257,19 @@ public final class BatchCompiler {
         return b.toString();
     }
 
-    /** How many rules the inequality leaves, summed over the ticks. */
-    private long visits(Node n, List<Tick> ticks) {
+    /** How many rules the inequality leaves, summed over the updates. */
+    private long visits(Node n, List<Values> updates) {
         long count = 0;
-        for (Tick t : ticks)
+        for (Values t : updates)
             for (long[] own : numbers) if (holds(n, t, own)) count++;
         return count;
     }
 
-    private static boolean holds(Node n, Tick t, long[] own) {
+    private static boolean holds(Node n, Values t, long[] own) {
         if (n.kind == '&') return n.parts.stream().allMatch(p -> holds(p, t, own));
         if (n.kind == '|') return n.parts.stream().anyMatch(p -> holds(p, t, own));
         long l = value(n.left, n.leftSlot, t, own), r = value(n.right, n.rightSlot, t, own);
-        if (l == Tick.MISSING || r == Tick.MISSING) return false;
+        if (l == Values.MISSING || r == Values.MISSING) return false;
         return switch (n.op) {
             case "<" -> l < r;
             case "<=" -> l <= r;
@@ -280,11 +280,11 @@ public final class BatchCompiler {
         };
     }
 
-    private static long value(Operand o, int slot, Tick t, long[] own) {
+    private static long value(Operand o, int slot, Values t, long[] own) {
         long number = slot == LITERAL ? Rule.SCALE : own[slot];
         if (o.field() == Rule.CONSTANT) return number;
         long v = t.get(o.field());
-        return v == Tick.MISSING ? v : v * number;
+        return v == Values.MISSING ? v : v * number;
     }
 
     private boolean varies(int slot) { return slot != LITERAL && varies[slot]; }
@@ -292,12 +292,12 @@ public final class BatchCompiler {
     private boolean varies(Node n) { return n.kind == '?' ? varies(n.leftSlot) || varies(n.rightSlot) : n.parts.stream().anyMatch(this::varies); }
 
     private String name(int field) {
-        fields.add(Tick.FIELDS[field]);
-        return Tick.FIELDS[field];
+        fields.add(Values.FIELDS[field]);
+        return Values.FIELDS[field];
     }
 
     private List<String> present(Node n) {
-        return Stream.of(n.left, n.right).filter(o -> o.field() != Rule.CONSTANT).map(o -> name(o.field()) + " != Tick.MISSING").distinct().toList();
+        return Stream.of(n.left, n.right).filter(o -> o.field() != Rule.CONSTANT).map(o -> name(o.field()) + " != Values.MISSING").distinct().toList();
     }
 
     private static Node all(List<Node> parts) { return new Node('&', parts, null, null, LITERAL, null, LITERAL); }

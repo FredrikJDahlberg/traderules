@@ -2,7 +2,7 @@ package org.limitless.traderules;
 
 /**
  * What the engine checks whatever the rules say. A rule that is wrong but valid is stopped only here. The same as the
- * C++ version's Safety. Allocates nothing per tick.
+ * C++ version's Safety. Allocates nothing per update.
  */
 public final class Safety {
     /**
@@ -13,7 +13,7 @@ public final class Safety {
 
     private final long maxQuantity, maxAway;
     private volatile boolean stopped;
-    private final Tick cleaned = new Tick();
+    private final Values cleaned = new Values();
     private long badValues, badQuantities, badPrices;
 
     /** At most 10,000 shares, and at most 5 % away from the last price. */
@@ -42,36 +42,36 @@ public final class Safety {
     private static boolean real(long v) { return v >= -MAX_VALUE && v <= MAX_VALUE; }
 
     /**
-     * The tick with values that cannot be real taken as missing, so that no rule acts on them. The result is the same
+     * The values, with those that cannot be real taken as missing, so that no rule acts on them. The result is the same
      * object, or one that is valid until the next call.
      */
-    Tick clean(Tick t) {
+    Values clean(Values t) {
         if (real(t.last) && real(t.bid) && real(t.ask) && real(t.spread) && real(t.position) && real(t.vwap) && real(t.volume)) return t;
         badValues += copy(t, cleaned);
         return cleaned;
     }
 
-    /** A new tick without the values that cannot be real. */
-    static Tick cleanCopy(Tick t) {
-        var result = new Tick();
+    /** A new update without the values that cannot be real. */
+    static Values cleanCopy(Values t) {
+        var result = new Values();
         copy(t, result);
         return result;
     }
 
     /** Returns how many values were not real. */
-    private static int copy(Tick from, Tick to) {
+    private static int copy(Values from, Values to) {
         int bad = 0;
         to.instrument = from.instrument;
-        for (int f = 0; f < Tick.FIELDS.length; f++) {
+        for (int f = 0; f < Values.FIELDS.length; f++) {
             long v = from.get(f);
-            if (!real(v) && v != Tick.MISSING) bad++;
-            to.set(f, real(v) ? v : Tick.MISSING);
+            if (!real(v) && v != Values.MISSING) bad++;
+            to.set(f, real(v) ? v : Values.MISSING);
         }
         return bad;
     }
 
     /** Whether an order may be sent. Without a last price, there is nothing to compare the limit with, so it is refused. */
-    boolean allows(long quantity, long limit, Tick t) {
+    boolean allows(long quantity, long limit, Values t) {
         if (stopped) return false;
         if (quantity > maxQuantity) {
             badQuantities++;

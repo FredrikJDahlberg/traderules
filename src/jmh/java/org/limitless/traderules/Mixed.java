@@ -27,5 +27,5 @@ public class Mixed {
     }
     @Setup(Level.Invocation) public void prepare() { state.prepare(1); }
     @TearDown public void verify() { state.verify(Data.FIRES); }
-    @Benchmark public void tick() { state.tick(); }
+    @Benchmark public void update() { state.update(); }
 }

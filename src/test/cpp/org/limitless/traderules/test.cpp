@@ -33,13 +33,13 @@ static void handwritten() {
         Interpreted interpreted(rules, lists, 100);
         HandwrittenMixed handwritten(numbers, lists, 100);
         for (size_t k = 0; k < 100'000; k++) {  // with a missing value
-            Tick t = tick(&v[k % 4'096 * 7]);
+            Values t = values(&v[k % 4'096 * 7]);
             t.field(int(k / 3 % 7)) = MISSING;
             int instrument = int(k % size_t(instruments));
             size_t i = k / size_t(instruments) % lists[instrument].size();
             check(interpreted.test(instrument, i, t) == handwritten.test(instrument, i, t) &&
                       interpreted.limit(instrument, i, t) == handwritten.limit(instrument, i, t),
-                  "HANDWRITTEN " + name + end + ": differs on tick " + std::to_string(k) + " without a value");
+                  "HANDWRITTEN " + name + end + ": differs on update " + std::to_string(k) + " without a value");
         }
     }
 }
@@ -50,16 +50,16 @@ static void safety() {
     auto lists = listsOf(rules, 1);
     Interpreted e(rules, lists, 100);
     int64_t time = localNanos(2026, 1, 2, 10 * 60, "Europe/Stockholm");
-    Tick good;
+    Values good;
     good.last = 990'000;
     good.vwap = 1'000'000;
-    auto sent = [&](Safety& s, const Tick& t, int64_t limitOffset = 0) {
+    auto sent = [&](Safety& s, const Values& t, int64_t limitOffset = 0) {
         rules[0].limit.value = SCALE + limitOffset;
         Interpreted changed(rules, lists, 100);
         Orders orders;
         Engine engine(rules, lists, changed, orders, &s);
         engine.startDay(2026, 1, 2);
-        engine.onTick(time, 0, t);
+        engine.onUpdate(time, 0, t);
         return orders.list.size();
     };
     {
@@ -76,7 +76,7 @@ static void safety() {
         check(sent(s, good) == 0 && s.badQuantities == 1, "more than the largest quantity");
     }
     Safety s;
-    Tick t = good;
+    Values t = good;
     t.vwap = Safety::MAX_VALUE;
     check(sent(s, t) == 1 && s.badValues == 0, "the largest value");
     for (int64_t v : {Safety::MAX_VALUE + 1, std::numeric_limits<int64_t>::max()}) {
@@ -88,7 +88,7 @@ static void safety() {
     t.last = -1;
     check(sent(s, t) == 0 && s.badPrices == 1, "acted on a negative price");
 
-    // Pressing the button while the orders of a tick are being sent stops the rest of them.
+    // Pressing the button while the orders of an update are being sent stops the rest of them.
     auto many = readRules(workload::texts("SMALL", 10, 1), workload::names(1), "SEK");
     auto all = listsOf(many, 1);
     Interpreted ten(many, all, 100);
@@ -99,7 +99,7 @@ static void safety() {
     } presser{s};
     Engine engine(many, all, ten, presser, &s);
     engine.startDay(2026, 1, 2);
-    engine.onTick(time, 0, good);
+    engine.onUpdate(time, 0, good);
     check(presser.orders == 3, "orders after the button was pressed: " + std::to_string(presser.orders));
 }
 
@@ -136,23 +136,25 @@ static void rows() {
     auto rules = readRules(slurp("batch-24.txt"), workload::names(instruments), "SEK");
     auto lists = listsOf(rules, instruments);
     for (auto& list : lists)
-        std::stable_sort(list.begin(), list.end(), [&](int a, int b) { return batching::Shape(rules[a]).text < batching::Shape(rules[b]).text; });
+        std::stable_sort(list.begin(), list.end(),
+                         [&](int a, int b) { return batching::Shape(rules[a]).text < batching::Shape(rules[b]).text; });
     size_t n = lists[0].size(), row = size_t(FIELD_COUNT) + n;
     auto cases = longs("batch-24.bin");
-    size_t ticks = cases.size() / row / instruments;
+    size_t updates = cases.size() / row / instruments;
     Interpreted interpreted(rules, lists, 100);
     auto e = generated(rules, lists, 100);
     long yes = 0;
     for (int i = 0; i < instruments; i++)
-        for (size_t k = 0; k < ticks; k++) {
-            Tick t = tick(&cases[(size_t(i) * ticks + k) * row]);
+        for (size_t k = 0; k < updates; k++) {
+            Values t = values(&cases[(size_t(i) * updates + k) * row]);
             const Match* m = nullptr;
             int found = e->evaluate(i, t, m), at = 0;
             for (size_t p = 0; p < n; p++) {
                 if (!interpreted.test(i, p, t)) continue;
                 yes++;
-                check(at < found && m[at].index == int64_t(p) && m[at].limit == interpreted.limit(i, p, t),
-                      "similar rules in a row: rule \"" + rules[lists[i][p]].name + "\" on instrument " + std::to_string(i) + "\n" + show(t));
+                check(
+                    at < found && m[at].index == int64_t(p) && m[at].limit == interpreted.limit(i, p, t),
+                    "similar rules in a row: rule \"" + rules[lists[i][p]].name + "\" on instrument " + std::to_string(i) + "\n" + show(t));
                 at++;
             }
             check(at == found, "similar rules in a row: too many matches");
@@ -175,17 +177,17 @@ static void markets() {
         workload::with(version, "", rules, lists, [&](auto& e) {
             Engine engine(rules, lists, e, orders);
             engine.startDay(2026, 3, 27);
-            Tick t;
+            Values t;
             t.bid = 995'000;
             int64_t midnight = localNanos(2026, 3, 27, 0, "Europe/London");  // the same as UTC
             for (int minute = 0; minute < 24 * 60; minute += 5)
-                for (int i = 0; i < 3; i++) engine.onTick(midnight + minute * 60'000'000'000, i, t);
+                for (int i = 0; i < 3; i++) engine.onUpdate(midnight + minute * 60'000'000'000, i, t);
         });
         check(orders.list == lines(slurp("markets.orders")), version + ": the markets' orders differ from Java's");
     }
 }
 
-/// Ticks written to a file must come back unchanged.
+/// Updates written to a file must come back unchanged.
 static void feeds() {
     const int64_t most = std::numeric_limits<int64_t>::max();
     std::stringstream file;
@@ -196,14 +198,14 @@ static void feeds() {
     for (auto& e : events) feed::write(file, e, e.instrument ? "B" : "A");
     std::map<std::string, int> names;
     auto back = feed::read(file, names);
-    check(back.size() == events.size() && names.size() == 2, "the number of ticks");
+    check(back.size() == events.size() && names.size() == 2, "the number of updates");
     for (size_t i = 0; i < events.size(); i++)
         for (int f = 0; f < FIELD_COUNT; f++)
             check(back[i].time == events[i].time && back[i].instrument == events[i].instrument &&
-                      back[i].tick.field(f) == events[i].tick.field(f),
-                  "a tick changed in the file");
+                      back[i].values.field(f) == events[i].values.field(f),
+                  "an update changed in the file");
     std::istringstream few("last,ask,bid,time,instrument\n1.00005,2,1.5,2026-03-27T08:00:00Z,A\n");
-    auto e = feed::read(few, names).at(0).tick;
+    auto e = feed::read(few, names).at(0).values;
     check(e.last == 10'001 && e.spread == 5'000 && e.volume == MISSING, "a file with few columns");
     for (std::string bad : {"x,,,2026-03-27T08:00:00Z,A", "1,,,2026-03-27T08:00:00,A", "1,2026-03-27T08:00:00Z,A",
                             ".,,,2026-03-27T08:00:00Z,A", "99999999999999999999,,,2026-03-27T08:00:00Z,A"}) {

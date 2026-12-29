@@ -23,8 +23,8 @@ struct Safety {
     /// the numbers in rules.
     static constexpr int64_t MAX_VALUE = std::numeric_limits<int64_t>::max() / (2 * SCALE);
 
-    /// The tick with values that cannot be real taken as missing, so that no rule acts on them.
-    Tick clean(Tick t) {
+    /// The values, with those that cannot be real taken as missing, so that no rule acts on them.
+    Values clean(Values t) {
         for (int f = 0; f < FIELD_COUNT; f++) {
             int64_t& v = t.field(f);
             if (v >= -MAX_VALUE && v <= MAX_VALUE) continue;
@@ -35,7 +35,7 @@ struct Safety {
     }
 
     /// Without a last price, there is nothing to compare the limit with, so the order is refused.
-    bool allows(int64_t quantity, int64_t limit, const Tick& t) {
+    bool allows(int64_t quantity, int64_t limit, const Values& t) {
         if (quantity > maxQuantity) return badQuantities++, false;
         bool near = t.last > 0 && limit > 0 && __int128(std::abs(limit - t.last)) * SCALE <= __int128(t.last) * maxAway;
         if (!near) badPrices++;

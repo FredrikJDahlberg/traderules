@@ -120,10 +120,10 @@ public final class RuleCompiler {
 
     private String body(Rule r) {
         Operand l = r.limit();
-        String code = "    public boolean test(Tick t) {\n      return " + code(r.when(), false) + ";\n    }\n"
-                + "    public long limit(Tick t, long tickSize) {\n"
+        String code = "    public boolean test(Values t) {\n      return " + code(r.when(), false) + ";\n    }\n"
+                + "    public long limit(Values t, long tickSize) {\n"
                 + "      return " + present(l).findFirst().orElseThrow() + " ? Evaluator.round(" + value(l) + ", tickSize, " + r.buy()
-                + ") : Tick.MISSING;\n    }\n" + methods;
+                + ") : Values.MISSING;\n    }\n" + methods;
         for (int k = 0; numbers != null && k < numbers.size(); k++) code = "    private final long n" + k + ";\n" + code;
         return code;
     }
@@ -154,7 +154,7 @@ public final class RuleCompiler {
     /** Moves a condition to a method of its own, and returns the call. */
     private String method(String condition) {
         String call = "x" + methodCount++ + "(t)";
-        methods.append("    private boolean ").append(call.replace("(t)", "(Tick t)")).append(" { return ").append(condition).append("; }\n");
+        methods.append("    private boolean ").append(call.replace("(t)", "(Values t)")).append(" { return ").append(condition).append("; }\n");
         return call;
     }
 
@@ -183,10 +183,10 @@ public final class RuleCompiler {
     }
 
     private static Stream<String> present(Operand o) {
-        return o.field() == Rule.CONSTANT ? Stream.empty() : Stream.of("t." + Tick.FIELDS[o.field()] + " != Tick.MISSING");
+        return o.field() == Rule.CONSTANT ? Stream.empty() : Stream.of("t." + Values.FIELDS[o.field()] + " != Values.MISSING");
     }
 
     private String value(Operand o) {
-        return o.field() == Rule.CONSTANT ? number(o.value()) : "t." + Tick.FIELDS[o.field()] + " * " + number(o.value());
+        return o.field() == Rule.CONSTANT ? number(o.value()) : "t." + Values.FIELDS[o.field()] + " * " + number(o.value());
     }
 }

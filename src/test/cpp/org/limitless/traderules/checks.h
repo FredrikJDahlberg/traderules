@@ -21,7 +21,7 @@ inline std::string folder;
 
 inline std::string slurp(const std::string& name) { return workload::slurp(folder + "/" + name); }
 inline std::vector<int64_t> longs(const std::string& name) { return workload::longs(folder + "/" + name); }
-using workload::tick;
+using workload::values;
 
 inline std::vector<std::string> lines(const std::string& text) {
     std::vector<std::string> v;
@@ -30,9 +30,9 @@ inline std::vector<std::string> lines(const std::string& text) {
     return v;
 }
 
-inline std::string show(const Tick& t) {
+inline std::string show(const Values& t) {
     static const char* const names[] = {"last", "bid", "ask", "spread", "position", "vwap", "volume"};
-    std::string s = "tick:";
+    std::string s = "update:";
     for (int f = 0; f < FIELD_COUNT; f++)
         s += std::string(" ") + names[f] + "=" + (t.field(f) == MISSING ? "missing" : std::to_string(t.field(f)));
     return s;
@@ -43,7 +43,7 @@ void fuzz(With with, const std::vector<std::string>& versions) {
     auto texts = lines(slurp("fuzz.txt"));
     auto cases = longs("fuzz.bin");
     int n = int(texts.size()), perRule = int(cases.size() / 9 / texts.size());
-    // Each rule has its own ticks, so each gets its own instrument.
+    // Each rule has its own updates, so each gets its own instrument.
     std::string all;
     for (int i = 0; i < n; i++) {
         std::string t = texts[i];
@@ -57,7 +57,7 @@ void fuzz(With with, const std::vector<std::string>& versions) {
             const int64_t* c = cases.data();
             for (int i = 0; i < n; i++)
                 for (int k = 0; k < perRule; k++, c += 9) {
-                    Tick t = tick(c);
+                    Values t = values(c);
                     Match own{};
                     const Match* m = nullptr;
                     int found;
@@ -83,7 +83,7 @@ void fuzz(With with, const std::vector<std::string>& versions) {
         });
     }
     check(yes > total / 10 && yes < total * 9 / 10, "one-sided fuzz");
-    std::cout << "fuzz: " << n << " rules, " << perRule << " ticks each, " << versions.size() << " versions\n";
+    std::cout << "fuzz: " << n << " rules, " << perRule << " updates each, " << versions.size() << " versions\n";
 }
 
 struct Orders {
@@ -101,10 +101,10 @@ void sameWorkload(With with, const std::vector<std::string>& versions) {
             std::string name = size + "-" + data, text = workload::texts(size, 50, 5);
             check(text == slurp(name + ".rules"), name + ": rules differ from Java's");
             auto v = longs(name + ".bin");
-            auto own = workload::ticks(data, 5'000);
+            auto own = workload::updates(data, 5'000);
             for (int i = 0; i < 5'000; i++)
                 for (int f = 0; f < FIELD_COUNT; f++)
-                    check(own[i].field(f) == v[i * 7 + f], name + ": tick " + std::to_string(i) + " differs from Java's");
+                    check(own[i].field(f) == v[i * 7 + f], name + ": update " + std::to_string(i) + " differs from Java's");
             auto expected = lines(slurp(name + ".orders"));
             check(data != "FIRES" || !expected.empty(), "no orders");
             auto rules = readRules(text, workload::names(5), "SEK");
@@ -115,7 +115,7 @@ void sameWorkload(With with, const std::vector<std::string>& versions) {
                     Engine engine(rules, lists, e, orders);
                     engine.startDay(2026, 1, 2);
                     int64_t time = localNanos(2026, 1, 2, 9 * 60, "Europe/Stockholm");
-                    for (int i = 0; i < 5'000; i++) engine.onTick(time += 5'000'000'000, i % 5, tick(&v[(5'000 + i) * 7]));
+                    for (int i = 0; i < 5'000; i++) engine.onUpdate(time += 5'000'000'000, i % 5, values(&v[(5'000 + i) * 7]));
                 });
                 check(orders.list == expected, version + " " + name + ": orders differ from Java's");
             }
@@ -131,7 +131,7 @@ void counting(With with, const std::vector<std::string>& versions) {
     auto lists = listsOf(rules, 1);
     for (auto& version : versions)
         with(version, "", rules, lists, [&](auto& e) {
-            Tick t;
+            Values t;
             t.bid = 995'000;
             const int64_t minute = 60'000'000'000;
             for (int day = 27; day <= 30; day++) {  // the clocks change on 29 March
@@ -140,21 +140,21 @@ void counting(With with, const std::vector<std::string>& versions) {
                 engine.startDay(2026, 3, day);
                 int64_t open = localNanos(2026, 3, day, 9 * 60, "Europe/Stockholm");
                 check(open == (1'774'598'400 + (day - 27) * 86'400 - (day >= 29 ? 3'600 : 0)) * 1'000'000'000LL, "the opening time");
-                engine.onTick(open - 1, 0, t);
+                engine.onUpdate(open - 1, 0, t);
                 check(orders.list.empty(), "before the window");
-                engine.onTick(open, 0, t);
-                engine.onTick(open + 10 * minute - 1, 0, t);
+                engine.onUpdate(open, 0, t);
+                engine.onUpdate(open + 10 * minute - 1, 0, t);
                 check(orders.list.size() == 1, "first order, then spacing");
-                engine.onTick(open + 505 * minute, 0, t);
+                engine.onUpdate(open + 505 * minute, 0, t);
                 check(orders.list.size() == 1, "the window's end is outside it");
-                engine.onTick(open + 10 * minute, 0, t);
-                engine.onTick(open + 30 * minute, 0, t);
+                engine.onUpdate(open + 10 * minute, 0, t);
+                engine.onUpdate(open + 30 * minute, 0, t);
                 check(orders.list.size() == 2, "daily count");
             }
         });
 }
 
-/// If an order cannot be sent, the rest of the tick's matches must not be sent on a later tick, of any instrument.
+/// If an order cannot be sent, the rest of the update's matches must not be sent on a later update, of any instrument.
 template <class With>
 void failing(With with, const std::vector<std::string>& versions) {
     struct Failing : Orders {
@@ -171,22 +171,22 @@ void failing(With with, const std::vector<std::string>& versions) {
         with(version, "SMALL", rules, lists, [&](auto& e) {
             Failing orders;
             Engine engine(rules, lists, e, orders);
-            Tick t;
+            Values t;
             t.vwap = 1'000'000;
-            t.last = 900'000;  // all rules are true
-            engine.onTick(time, 0, t);  // nothing may be sent before the first day
+            t.last = 900'000;             // all rules are true
+            engine.onUpdate(time, 0, t);  // nothing may be sent before the first day
             engine.startDay(2026, 1, 2);
             bool thrown = false;
             try {
-                engine.onTick(time, 0, t);
+                engine.onUpdate(time, 0, t);
             } catch (const std::runtime_error&) {
                 thrown = true;
             }
             check(thrown, version + " hid that an order could not be sent");
             orders.fails = false;
             t.last = 994'998;  // only the first rule of each instrument is true
-            engine.onTick(time + 120'000'000'000, 1, t);
-            engine.onTick(time + 120'000'000'000, 0, t);
+            engine.onUpdate(time + 120'000'000'000, 1, t);
+            engine.onUpdate(time + 120'000'000'000, 0, t);
             check(orders.list == std::vector<std::string>{"1 1 true 500 994900", "0 0 true 500 994900"},
                   version + " sent " + std::to_string(orders.list.size()) + " orders after a failure");
         });
@@ -199,17 +199,17 @@ void batches(const std::string& version, int instruments, int copies) {
     auto cases = longs("batch-" + std::to_string(copies) + ".bin");
     auto rules = readRules(slurp("batch-" + std::to_string(copies) + ".txt"), workload::names(instruments), "SEK");
     auto lists = listsOf(rules, instruments);
-    size_t n = lists[0].size(), ticks = cases.size() / (FIELD_COUNT + n) / instruments;
-    check(cases.size() == ticks * instruments * (FIELD_COUNT + n) && ticks == 200, "the size of the batch file");
-    std::vector<Tick> sample;  // for each instrument, some of its own ticks
+    size_t n = lists[0].size(), updates = cases.size() / (FIELD_COUNT + n) / instruments;
+    check(cases.size() == updates * instruments * (FIELD_COUNT + n) && updates == 200, "the size of the batch file");
+    std::vector<Values> sample;  // for each instrument, some of its own updates
     for (size_t k = 0; k < 10; k++)
-        for (int i = 0; i < instruments; i++) sample.push_back(tick(&cases[(size_t(i) * ticks + k * 7) * (FIELD_COUNT + n)]));
+        for (int i = 0; i < instruments; i++) sample.push_back(values(&cases[(size_t(i) * updates + k * 7) * (FIELD_COUNT + n)]));
     for (bool sampled : {false, true}) {
-        E e(rules, lists, 100, sampled ? sample : std::vector<Tick>());
+        E e(rules, lists, 100, sampled ? sample : std::vector<Values>());
         const int64_t* c = cases.data();
         for (int i = 0; i < instruments; i++)
-            for (size_t k = 0; k < ticks; k++) {
-                Tick t = tick(c);
+            for (size_t k = 0; k < updates; k++) {
+                Values t = values(c);
                 c += FIELD_COUNT;
                 bool any = e.evaluate(i, t), expectedAny = false;
                 for (size_t p = 0; p < n; p++, c++) {
@@ -224,7 +224,7 @@ void batches(const std::string& version, int instruments, int copies) {
                 std::fill_n(e.bits(), (n + 63) / 64, 0);
             }
     }
-    std::cout << version << " batches: " << rules.size() << " rules on " << instruments << " instruments, " << ticks << " ticks each\n";
+    std::cout << version << " batches: " << rules.size() << " rules on " << instruments << " instruments, " << updates << " updates each\n";
 }
 
 template <class With>
@@ -235,7 +235,7 @@ void mixed(With with, const std::vector<std::string>& versions) {
             auto rules = readRules(slurp(name + end), workload::names(instruments), "SEK");
             auto lists = listsOf(rules, instruments);
             auto v = longs(name + ".bin");
-            auto sample = workload::ticksFrom(folder + "/" + name + ".sample.bin");
+            auto sample = workload::updatesFrom(folder + "/" + name + ".sample.bin");
             auto numbers = workload::numbersFrom(folder + "/" + name + ".numbers.bin");
             auto expected = lines(slurp(name + ".orders"));
             for (auto& version : versions) {
@@ -246,7 +246,7 @@ void mixed(With with, const std::vector<std::string>& versions) {
                         Engine engine(rules, lists, e, orders);
                         engine.startDay(2026, 1, 2);
                         int64_t time = localNanos(2026, 1, 2, 9 * 60, "Europe/Stockholm");
-                        for (int i = 0; i < 4'096; i++) engine.onTick(time += 100'000'000, i % instruments, tick(&v[i * 7]));
+                        for (int i = 0; i < 4'096; i++) engine.onUpdate(time += 100'000'000, i % instruments, values(&v[i * 7]));
                     },
                     sample, numbers);
                 check(!expected.empty() && orders.list == expected, version + " " + name + end + ": orders differ from Java's");
@@ -255,17 +255,17 @@ void mixed(With with, const std::vector<std::string>& versions) {
     }
 }
 
-/// Damaged ticks with the safety limits on: the same orders and refusals as in Java.
+/// Damaged updates with the safety limits on: the same orders and refusals as in Java.
 template <class With>
 void damaged(With with, const std::vector<std::string>& versions) {
     for (auto [count, instruments] : {std::pair{100, 1}, {10'000, 100}}) {
         std::string size = std::to_string(count) + "x" + std::to_string(instruments), name = "SAFE-" + size;
         auto rules = readRules(slurp("MIXED-" + size + ".rules"), workload::names(instruments), "SEK");
         auto lists = listsOf(rules, instruments);
-        auto ticks = workload::ticksFrom(folder + "/" + name + ".bin");
+        auto updates = workload::updatesFrom(folder + "/" + name + ".bin");
         auto numbers = workload::numbersFrom(folder + "/MIXED-" + size + ".numbers.bin");
         auto expected = lines(slurp(name + ".orders"));
-        std::vector<Tick> sample(ticks.begin(), ticks.begin() + 40 * instruments);
+        std::vector<Values> sample(updates.begin(), updates.begin() + 40 * instruments);
         for (auto& version : versions) {
             Orders orders;
             Safety safety;
@@ -275,10 +275,10 @@ void damaged(With with, const std::vector<std::string>& versions) {
                     Engine engine(rules, lists, e, orders, &safety);
                     engine.startDay(2026, 1, 2);
                     int64_t time = localNanos(2026, 1, 2, 10 * 60, "Europe/Stockholm");
-                    for (size_t i = 0; i < ticks.size(); i++) {
+                    for (size_t i = 0; i < updates.size(); i++) {
                         if (i == 2'000) safety.stopped = true;
                         if (i == 2'500) safety.stopped = false;
-                        engine.onTick(time += 100'000'000, int(i % size_t(instruments)), ticks[i]);
+                        engine.onUpdate(time += 100'000'000, int(i % size_t(instruments)), updates[i]);
                     }
                 },
                 sample, numbers);

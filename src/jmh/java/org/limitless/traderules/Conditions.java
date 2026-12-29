@@ -5,7 +5,7 @@ import org.openjdk.jmh.annotations.*;
 import org.openjdk.jmh.infra.Blackhole;
 import org.limitless.traderules.Workload.*;
 
-/** One tick evaluated by 100 rules on one instrument, for each rule size and data set. */
+/** One update evaluated by 100 rules on one instrument, for each rule size and data set. */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.SampleTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
@@ -28,5 +28,5 @@ public class Conditions {
     }
     @Setup(Level.Invocation) public void prepare() { state.prepare(1); }
     @TearDown public void verify() { state.verify(data); }
-    @Benchmark public void tick100Rules() { state.tick(); }
+    @Benchmark public void update100Rules() { state.update(); }
 }
