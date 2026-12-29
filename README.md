@@ -1,6 +1,6 @@
 # traderules performance test
 
-Measures how fast trader rules can be evaluated per market data tick. The language is described in the [design](docs/design.md), and the measurements are in the [performance results](docs/performance-results.md). The grammar here (`src/grammar/TradeRulesPerf.g4`) is its small performance test grammar.
+Measures how fast trader rules can be evaluated per market data tick. The language is described in the [design](docs/design.md), and the measurements are in the [performance results](docs/performance-results.md). The grammar here (`src/main/antlr/TradeRulesPerf.g4`) is its small performance test grammar.
 
 The same rules run in six versions:
 
@@ -24,11 +24,11 @@ The Java package is `org.limitless.traderules` and the C++ namespace `org::limit
 | Folder | What is in it |
 | --- | --- |
 | `docs/` | The design and the performance results, copied from the shared documents on December 28, 2026. |
-| `src/grammar/` | The grammar, which both languages use. |
-| `src/java/main/`, `src/cpp/main/` | The engine, the safety limits, the reader, the generated rules, and the interpreter that they are checked against. Needs nothing from the other folders. |
-| `src/java/jmh/`, `src/cpp/bench/` | The benchmarks, their rules and ticks, and the handwritten rules. |
-| `src/java/test/`, `src/cpp/test/` | The tests, which also cover the benchmarks' code. In C++ also the replay of trading days. |
-| `src/cpp/wasm/` | The versions in WebAssembly and their tests. |
+| `src/main/antlr/` | The grammar, which both languages use. |
+| `src/main/java/`, `src/main/cpp/` | The engine, the safety limits, the reader, the generated rules, and the interpreter that they are checked against. Needs nothing from the other folders. |
+| `src/jmh/java/`, `src/bench/cpp/` | The benchmarks, their rules and ticks, and the handwritten rules. |
+| `src/test/java/`, `src/test/cpp/` | The tests, which also cover the benchmarks' code. In C++ also the replay of trading days. |
+| `src/wasm/cpp/` | The versions in WebAssembly and their tests. |
 | `build/` | Everything that is built, and the results in `build/results/`. `gradle clean` deletes all of it. |
 
 ## Running
@@ -64,7 +64,7 @@ GitHub runs all Java and C++ tests and the checked replays on Linux after every 
 
 ## The C++ version
 
-`src/cpp/` holds the same engine in C++. The WebAssembly versions are only for comparison; without wasmtime, or with `-DWASM=OFF`, they are left out.
+`src/main/cpp/` holds the same engine in C++. The WebAssembly versions are only for comparison; without wasmtime, or with `-DWASM=OFF`, they are left out.
 
 | Version | What it is |
 | --- | --- |
@@ -83,11 +83,11 @@ GitHub runs all Java and C++ tests and the checked replays on Linux after every 
 brew install antlr antlr4-cpp-runtime
 brew install wasmtime               # only for the versions in WebAssembly
 gradle rulesTest                    # writes the cases and results that the C++ tests compare with
-cmake -S src/cpp -B build/cpp && cmake --build build/cpp
+cmake -B build/cpp && cmake --build build/cpp
 ctest --test-dir build/cpp -j 4 --output-on-failure   # or build/cpp/rules_test build/golden and build/cpp/wasm_test build/golden
-src/cpp/bench/bench.py                        # about 6 minutes; --smoke for a quick try. Writes build/results/cpp.json
-src/cpp/bench/bench.py WASM_SHARED WASM_BATCHED   # only these; writes build/results/cpp-some.json
-src/cpp/bench/bench.py --mixed                # only the mixed rules as written; writes build/results/cpp-some.json
+src/bench/cpp/bench.py                        # about 6 minutes; --smoke for a quick try. Writes build/results/cpp.json
+src/bench/cpp/bench.py WASM_SHARED WASM_BATCHED   # only these; writes build/results/cpp-some.json
+src/bench/cpp/bench.py --mixed                # only the mixed rules as written; writes build/results/cpp-some.json
 ```
 
 - The WebAssembly module imports nothing and has its own memory. The engine checks the matches it returns, so faulty rule code cannot write to the engine's memory. It can still send wrong orders at wrong prices, but only within each rule's window, daily count and spacing. Nothing stops a faulty module that never returns; wasmtime can interrupt one, which this test does not use or measure.
@@ -123,7 +123,7 @@ The other zones agreed. A test checks ten of them, among them Stockholm, London,
 `replay` runs the native versions and the interpreter side by side, tick by tick. It stops at the first tick where their orders differ, or where an order breaks its rule's window, daily count or spacing or a safety limit, and prints the rule, the tick and the seed. Build it with `CHECKED` to also stop at memory faults and overflow, in the engine and in the generated code.
 
 ```sh
-cmake -S src/cpp -B build/cpp-checked -DCHECKED=ON && cmake --build build/cpp-checked --target replay
+cmake -B build/cpp-checked -DCHECKED=ON && cmake --build build/cpp-checked --target replay
 ctest --test-dir build/cpp-checked -R replay -j 4 --output-on-failure
 build/cpp-checked/replay my.rules --seed 7 --days 10     # simulated days, on market XSTO, instruments S0 and on
 build/cpp-checked/replay my.rules --ticks history.csv    # recorded ticks; feed.h describes the file

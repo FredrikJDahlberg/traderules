@@ -7,17 +7,15 @@ repositories { mavenCentral() }
 
 sourceSets {
     main {
-        antlr.srcDirs = ['src/grammar']  // the C++ version uses the same grammar
-        java.srcDirs = ['src/java/main', tasks.named('generateGrammarSource')]
+        // The grammar in src/main/antlr is also the C++ version's.
+        java.srcDirs = ['src/main/java', tasks.named('generateGrammarSource')]
     }
     jmh {
-        java.srcDirs = ['src/java/jmh']
         compileClasspath += main.output
         runtimeClasspath += main.output
     }
     // The tests also check the benchmarks' rules, ticks and handwritten versions.
     test {
-        java.srcDirs = ['src/java/test']
         compileClasspath += jmh.output
         runtimeClasspath += jmh.output
     }

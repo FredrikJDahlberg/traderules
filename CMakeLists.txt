@@ -15,7 +15,7 @@ endif()
 # The folders follow the namespace, and headers are included by their full path.
 set(NAMESPACE org/limitless/traderules)
 
-set(GRAMMAR ${CMAKE_SOURCE_DIR}/../grammar/TradeRulesPerf.g4)
+set(GRAMMAR ${CMAKE_SOURCE_DIR}/src/main/antlr/TradeRulesPerf.g4)
 set(GEN ${CMAKE_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${GEN})
 add_custom_command(
@@ -26,10 +26,10 @@ add_custom_command(
   DEPENDS ${GRAMMAR})
 
 # The engine, the native rules and the interpreter, which need nothing from the other folders.
-add_library(rules STATIC main/${NAMESPACE}/reader.cpp main/${NAMESPACE}/generated.cpp main/${NAMESPACE}/native_batch.cpp
-            main/${NAMESPACE}/interpreter.cpp main/${NAMESPACE}/zone.cpp
+add_library(rules STATIC src/main/cpp/${NAMESPACE}/reader.cpp src/main/cpp/${NAMESPACE}/generated.cpp
+            src/main/cpp/${NAMESPACE}/native_batch.cpp src/main/cpp/${NAMESPACE}/interpreter.cpp src/main/cpp/${NAMESPACE}/zone.cpp
             ${GEN}/TradeRulesPerfLexer.cpp ${GEN}/TradeRulesPerfParser.cpp)
-target_include_directories(rules PUBLIC main)
+target_include_directories(rules PUBLIC src/main/cpp)
 target_include_directories(rules SYSTEM PRIVATE ${GEN} ${ANTLR4_INCLUDE_DIR})
 target_link_libraries(rules PRIVATE antlr4_shared)
 target_compile_options(rules PUBLIC -Wall -Wextra)
@@ -44,23 +44,23 @@ if(CHECKED)
 endif()
 
 # The tests also check the benchmark's rules, ticks and handwritten versions.
-add_executable(rules_test test/${NAMESPACE}/test.cpp)
-target_include_directories(rules_test PRIVATE test bench)
+add_executable(rules_test src/test/cpp/${NAMESPACE}/test.cpp)
+target_include_directories(rules_test PRIVATE src/test/cpp src/bench/cpp)
 target_link_libraries(rules_test rules)
-add_executable(replay test/${NAMESPACE}/replay.cpp)
-target_include_directories(replay PRIVATE test)
+add_executable(replay src/test/cpp/${NAMESPACE}/replay.cpp)
+target_include_directories(replay PRIVATE src/test/cpp)
 target_link_libraries(replay rules)
-add_executable(rules_bench bench/${NAMESPACE}/bench.cpp)
-target_include_directories(rules_bench PRIVATE bench)
+add_executable(rules_bench src/bench/cpp/${NAMESPACE}/bench.cpp)
+target_include_directories(rules_bench PRIVATE src/bench/cpp)
 target_link_libraries(rules_bench rules)
 
 enable_testing()
 foreach(group 1 2 3 4)
-  add_test(NAME rules${group} COMMAND rules_test ${CMAKE_SOURCE_DIR}/../../build/golden ${group})
+  add_test(NAME rules${group} COMMAND rules_test ${CMAKE_SOURCE_DIR}/build/golden ${group})
 endforeach()
 
 # Simulated days with the benchmark's rules and with random ones, in small and large batches.
-set(RULES ${CMAKE_SOURCE_DIR}/../../build/golden)
+set(RULES ${CMAKE_SOURCE_DIR}/build/golden)
 add_test(NAME replay-mixed-100 COMMAND replay ${RULES}/MIXED-10000x100.rules)
 add_test(NAME replay-mixed-1 COMMAND replay ${RULES}/MIXED-10000x1.rules --instruments 1 --per-day 500)
 add_test(NAME replay-random-small COMMAND replay ${RULES}/batch-24.txt --instruments 150 --price 10000)
@@ -79,15 +79,15 @@ if(WASM)
   if(NOT WASM_FOUND)
     message(FATAL_ERROR "WASM needs wasmtime")
   endif()
-  add_library(wasm_rules STATIC wasm/${NAMESPACE}/wasm.cpp wasm/${NAMESPACE}/batch.cpp)
-  target_include_directories(wasm_rules PUBLIC wasm)
+  add_library(wasm_rules STATIC src/wasm/cpp/${NAMESPACE}/wasm.cpp src/wasm/cpp/${NAMESPACE}/batch.cpp)
+  target_include_directories(wasm_rules PUBLIC src/wasm/cpp)
   target_include_directories(wasm_rules SYSTEM PUBLIC ${WASMTIME_INCLUDE})
   target_link_libraries(wasm_rules PUBLIC rules ${WASMTIME})
-  add_executable(wasm_test wasm/${NAMESPACE}/test.cpp)
-  target_include_directories(wasm_test PRIVATE bench test)
+  add_executable(wasm_test src/wasm/cpp/${NAMESPACE}/test.cpp)
+  target_include_directories(wasm_test PRIVATE src/bench/cpp src/test/cpp)
   target_link_libraries(wasm_test wasm_rules)
-  add_executable(wasm_bench bench/${NAMESPACE}/wasm_bench.cpp)
-  target_include_directories(wasm_bench PRIVATE bench)
+  add_executable(wasm_bench src/bench/cpp/${NAMESPACE}/wasm_bench.cpp)
+  target_include_directories(wasm_bench PRIVATE src/bench/cpp)
   target_link_libraries(wasm_bench wasm_rules)
   foreach(group 1 2 3)
     add_test(NAME wasm${group} COMMAND wasm_test ${RULES} ${group})

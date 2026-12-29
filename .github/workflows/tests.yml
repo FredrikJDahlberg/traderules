@@ -69,7 +69,7 @@ jobs:
 
       - name: Build the C++ code
         run: |
-          options=(-S src/cpp -DCMAKE_PREFIX_PATH="$HOME/libraries" -DANTLR_JAR="$HOME/libraries/antlr.jar" -DWASM=ON)
+          options=(-S . -DCMAKE_PREFIX_PATH="$HOME/libraries" -DANTLR_JAR="$HOME/libraries/antlr.jar" -DWASM=ON)
           cmake "${options[@]}" -B build/cpp
           cmake --build build/cpp -j "$(nproc)"
           cmake "${options[@]}" -B build/cpp-checked -DCHECKED=ON
