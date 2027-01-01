@@ -20,7 +20,12 @@ public final class RuleServiceTest {
     private static final long SEK = 10_000, MISSING = Values.MISSING;
     private static final LocalDate DAY = LocalDate.of(2026, 12, 28);
     private static final int DESK = 7, SYSTEM = 9, OTHER = 8;
+    private static final int PER_SECOND = 5;              // low, so that the random messages reach them;
+    private static final long DAILY_VALUE = 1_000_000;    // the C++ version's test has the same
+    private static final long RANDOM_VALUE = 300_000;     // the daily value for the random messages
+    private static final int LAST_AGE = 120, QUOTE_AGE = 15;  // in seconds, for the random messages
     private static int checks;
+    private static long overRate, overValue;  // of all random messages
 
     private static void check(boolean ok, String what) {
         checks++;
@@ -101,6 +106,18 @@ public final class RuleServiceTest {
             e.flags().clear().endOfEvent(end);
             sent(PositionEncoder.BLOCK_LENGTH);
         }
+        void phase(long instrument, Phase phase, boolean end) { phase(instrument, phase.value(), end); }
+        void phase(long instrument, int phase, boolean end) {
+            var e = new TradingPhaseEncoder().wrapAndApplyHeader(buffer, 0, header).time(time).instrumentId(instrument);
+            e.flags().clear().endOfEvent(end);
+            buffer.putByte(MessageHeaderEncoder.ENCODED_LENGTH + TradingPhaseEncoder.phaseEncodingOffset(), (byte) phase);
+            sent(TradingPhaseEncoder.BLOCK_LENGTH);
+        }
+        void update(long instrument, long ref, long open, boolean end) {
+            var e = new OrderUpdateEncoder().wrapAndApplyHeader(buffer, 0, header).time(time).orderRef(ref).openQuantity(open).instrumentId(instrument);
+            e.flags().clear().endOfEvent(end);
+            sent(OrderUpdateEncoder.BLOCK_LENGTH);
+        }
         void reset(long instrument, boolean end) {
             var e = new MarketResetEncoder().wrapAndApplyHeader(buffer, 0, header).time(time).instrumentId(instrument);
             e.flags().clear().endOfEvent(end);
@@ -111,9 +128,10 @@ public final class RuleServiceTest {
             e.flags().clear().endOfEvent(end);
             sent(MarketCompleteEncoder.BLOCK_LENGTH);
         }
-        void totals(long instrument, long last, long volume, long turnover, boolean end) {
+        void totals(long instrument, long last, long volume, long turnover, boolean end) { totals(instrument, last, time, volume, turnover, end); }
+        void totals(long instrument, long last, long lastTime, long volume, long turnover, boolean end) {
             var e = new DayTotalsEncoder().wrapAndApplyHeader(buffer, 0, header).time(time).last(last).volume(volume).turnover(turnover)
-                    .instrumentId(instrument);
+                    .instrumentId(instrument).lastTime(lastTime);
             e.flags().clear().endOfEvent(end);
             sent(DayTotalsEncoder.BLOCK_LENGTH);
         }
@@ -149,7 +167,7 @@ public final class RuleServiceTest {
             this.quotes = quotes;
             var o = new NewOrderDecoder();
             var h = new MessageHeaderDecoder();
-            service = new RuleService(new Settings(quotes, false, new int[] {DESK, SYSTEM}, 400), safety, (b, offset, length) -> {
+            service = new RuleService(new Settings(quotes, false, new int[] {DESK, SYSTEM}, 400, PER_SECOND, DAILY_VALUE, 1_800, 600), safety, (b, offset, length) -> {
                 o.wrapAndApplyHeader(b, offset, h);
                 byte[] copy = new byte[length];
                 b.getBytes(offset, copy);
@@ -164,8 +182,13 @@ public final class RuleServiceTest {
             in.instrument(3, 2, "XSTO", "NOKIA", 0, 10);
             in.instrument(4, 1, "XSTO", "NOTICK");
             service.load(rules);
-            in.day(DAY);
+            day(DAY);
             fixtures.add(this);
+        }
+        /** Starts a day with all instruments in continuous trading. */
+        void day(LocalDate day) {
+            in.day(day);
+            for (int i = 1; i <= 4; i++) in.phase(i, Phase.CONTINUOUS, true);
         }
         void expect(String what, String... wanted) {
             equal(orders, List.of(wanted), what);
@@ -230,6 +253,8 @@ public final class RuleServiceTest {
         f.in.totals(1, 100 * SEK, 5, 5, true);
         f.expect("a book that is not complete");
         f.in.complete(1, true);
+        f.expect("a phase that is unknown since the reset");
+        f.in.phase(1, Phase.CONTINUOUS, true);
         f.expect("a complete book", "3 1 SELL 5 1000500 s");
 
         f = new Fixture(rules, Orders.OWN);
@@ -274,9 +299,273 @@ public final class RuleServiceTest {
         f.in.position(1, 0, true);
         f.expect("the stop button");
         f.safety.release();
-        f.in.day(DAY);
+        f.day(DAY);
         f.in.trade(1, 90 * SEK, 1, DESK, 0, true, true, true);
         f.expect("the position stays over a new day", "1 1 BUY 5 900000 p");
+    }
+
+    private static void phases() {
+        var f = new Fixture(rule("s", "XSTO", "ERICB", "spread <= 0.10 SEK", "buy { quantity: 5 shares, limit: ask }", MINUTE)
+                + rule("l", "XSTO", "VOLVB", "last price < 90 SEK", "buy { quantity: 5 shares, limit: last price }", MINUTE));
+        f.in.trade(1, 100 * SEK, 1, 0, 0, true, true, true);
+        f.in.phase(1, Phase.AUCTION, true);
+        f.in.add(1, 1, Side.SELL, 100 * SEK, 10, 0, true);
+        f.in.add(1, 2, Side.BUY, 101 * SEK, 10, 0, true);
+        f.expect("a crossed book in an auction");
+        f.in.reduce(1, 1, 10, false);
+        f.in.reduce(1, 2, 10, false);
+        f.in.add(1, 3, Side.SELL, 100 * SEK + 500, 10, 0, false);
+        f.in.add(1, 4, Side.BUY, 100 * SEK, 10, 0, false);
+        f.in.phase(1, Phase.CONTINUOUS, true);
+        f.expect("the end of the auction", "1 1 BUY 5 1000500 s");
+        f.in.time += 60_000_000_000L;
+        f.in.phase(1, Phase.CONTINUOUS, true);
+        f.expect("the same phase again");
+
+        for (var phase : new Phase[] {Phase.CLOSED, Phase.HALTED}) {
+            f.in.phase(2, phase, true);
+            f.in.trade(2, 89 * SEK, 1, 0, 0, true, true, true);
+            f.expect("a price while " + phase);
+            f.in.phase(1, Phase.AUCTION, true);
+            f.in.phase(2, Phase.CONTINUOUS, true);
+            f.expect("the price is acted on when trading starts", (phase == Phase.CLOSED ? 2 : 3) + " 2 BUY 5 890000 l");
+            f.in.time += 60_000_000_000L;
+        }
+        f.in.phase(2, 9, true);
+        equal(f.service.refused(), 1L, "a phase that does not exist");
+        f.in.trade(2, 88 * SEK, 1, 0, 0, true, true, true);
+        f.expect("an unknown phase is not trading");
+        f.in.day(DAY);
+        f.in.trade(2, 88 * SEK, 1, 0, 0, true, true, true);
+        f.expect("the phase is unknown on a new day");
+    }
+
+    private static void windows() {
+        String then = "buy { quantity: 5 shares, limit: last price }", when = "last price < 90 SEK";
+        var f = new Fixture(rule("a", "XSTO", "VOLVB, ERICB", when, then, "1") + rule("b", "XSTO", "ERICB", when, then, "1").replace("09:00", "11:30")
+                + rule("c", "XSTO", "NOTICK", when, then, "1") + rule("d", "XSTO", "ERICB", "last price > 90 SEK", then, "1").replace("09:00", "11:30"));
+        f.in.time = Messages.at(8, 59);
+        f.day(DAY);
+        f.in.trade(1, 89 * SEK, 1, 0, 0, true, true, true);
+        f.in.trade(2, 89 * SEK, 1, 0, 0, true, true, true);
+        f.in.trade(4, 89 * SEK, 1, 0, 0, true, true, true);
+        f.in.phase(4, Phase.HALTED, true);
+        f.in.time = Messages.at(9, 0) - 1;
+        f.in.trade(77, 1, 1, 0, 0, true, true, true);
+        f.expect("just before the windows open");
+        f.in.time++;
+        f.in.trade(77, 1, 1, 0, 0, true, true, false);
+        f.expect("an event that has not ended");
+        f.in.trade(2, 89 * SEK, 1, 0, 0, true, true, true);
+        f.expect("true when the window opens; first the instrument that the event is about", "1 2 BUY 5 890000 a", "2 1 BUY 5 890000 a");
+        f.in.phase(4, Phase.CONTINUOUS, true);
+        f.expect("a halt that lasts past the opening", "3 4 BUY 5 890000 c");
+        f.in.trade(77, 1, 1, 0, 0, true, true, true);
+        f.expect("only once");
+        // At 11:30 the last price is too old, and it is not used just because a window opens.
+        f.in.time = Messages.at(11, 30);
+        f.in.trade(77, 1, 1, 0, 0, true, true, true);
+        f.expect("an old price when a window opens");
+        f.in.trade(1, 89 * SEK, 1, 0, 0, true, true, true);
+        f.expect("a new one", "4 1 BUY 5 890000 b");
+
+        // A start during the day: the windows are open already, and the orders are not sent again.
+        var g = new Fixture(f.rules);
+        g.in.time = Messages.at(8, 59);
+        g.in.day(DAY);
+        for (var o : f.raw) feed(g, o);
+        g.in.time = Messages.at(11, 31);
+        g.in.phase(1, Phase.CONTINUOUS, true);
+        g.in.trade(1, 89 * SEK, 1, 0, 0, true, true, true);
+        g.expect("what was sent before the restart");
+        g.in.trade(1, 91 * SEK, 1, 0, 0, true, true, true);
+        g.expect("what was not", "5 1 BUY 5 910000 d");
+    }
+
+    private static void oldValues() {
+        final long second = 1_000_000_000L;
+        String then = "buy { quantity: 5 shares, limit: last price }";
+        var f = new Fixture(rule("q", "XSTO", "ERICB", "bid > 1 SEK", then, MINUTE));
+        long start = f.in.time;
+        f.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        f.in.add(1, 1, Side.BUY, 80 * SEK, 10, 0, true);
+        f.expect("new values", "1 1 BUY 5 900000 q");
+        f.in.time = start + 1_800 * second;
+        f.in.add(1, 2, Side.BUY, 81 * SEK, 10, 0, true);
+        f.expect("a last price of just the largest age", "2 1 BUY 5 900000 q");
+        f.in.time += 60 * second;
+        f.in.add(1, 3, Side.BUY, 82 * SEK, 10, 0, true);
+        f.in.trade(1, 90 * SEK, 1, 0, 0, false, true, true);
+        f.in.cancel(1, 90 * SEK, 1, 0, 0, true, true);
+        f.expect("a last price that is too old, and trades that do not set it");
+        f.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        f.expect("the same price again", "3 1 BUY 5 900000 q");
+
+        f.in.time += 600 * second;
+        f.in.trade(1, 91 * SEK, 1, 0, 0, true, true, true);
+        f.expect("a bid of just the largest age", "4 1 BUY 5 910000 q");
+        f.in.time += 60 * second;
+        f.in.trade(1, 92 * SEK, 1, 0, 0, true, true, true);
+        f.expect("a bid that is too old");
+        f.in.add(1, 4, Side.BUY, 70 * SEK, 10, 0, true);
+        f.expect("an order behind the best shows that the bid is still right", "5 1 BUY 5 920000 q");
+
+        long[][] times = {{f.in.time, 0}, {f.in.time + 60 * second - 1_801 * second, 1}, {MISSING, 1}};
+        for (long[] t : times) {
+            f.in.time = f.in.time + 60 * second;
+            f.in.totals(1, 90 * SEK, t[0], 1, 1, true);
+            f.in.add(1, f.in.time, Side.BUY, 83 * SEK + f.in.time % 7, 10, 0, true);
+            check(f.orders.size() == 1 - t[1], "the age of the last price in the day's totals: " + f.orders);
+            f.orders.clear();
+        }
+        // The totals of version 0 have no time for the last price, but the volume is used.
+        var g = new Fixture(rule("v", "XSTO", "ERICB", "today.volume > 7 shares", then, "1"));
+        int length = DayTotalsEncoder.lastTimeEncodingOffset();
+        new DayTotalsEncoder().wrapAndApplyHeader(g.in.buffer, 0, g.in.header).time(g.in.time).last(90 * SEK).volume(8).turnover(8).instrumentId(1).flags().clear().endOfEvent(true);
+        g.in.header.wrap(g.in.buffer, 0).version(0).blockLength(length);
+        g.in.sent(length);
+        g.expect("a last price without a time");
+        g.in.header.wrap(g.in.buffer, 0).version(1);
+        g.in.sent(length);
+        equal(g.service.refused(), 1L, "version 1 is longer");
+        g.in.trade(1, 90 * SEK, 1, 0, 0, true, false, true);
+        g.expect("the volume of version 0", "1 1 BUY 5 900000 v");
+
+        f = new Fixture(rule("q", "XSTO", "ERICB", "bid > 1 SEK", then, MINUTE));
+        f.in.add(1, 1, Side.BUY, 80 * SEK, 10, 0, true);
+        f.in.time += 24 * 3_600 * second;
+        f.day(DAY.plusDays(1));
+        f.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        f.expect("yesterday's bid");
+
+        for (int[] bad : new int[][] {{0, 1}, {1, 0}, {86_401, 1}, {1, 86_401}}) {
+            try {
+                new RuleService(new Settings(Orders.ALL, false, new int[0], 10, 1, 1, bad[0], bad[1]), new Safety(), (b, o, l) -> { });
+            } catch (IllegalArgumentException e) {
+                checks++;
+                continue;
+            }
+            throw new AssertionError("ages " + Arrays.toString(bad));
+        }
+    }
+
+    private static void sharedLimits() {
+        // 5 orders in any one second, of whatever rule and instrument.
+        String then = "buy { quantity: 1 shares, limit: last price }", some = "";
+        for (int r = 0; r < 4; r++) some += rule("r" + r, "XSTO", "ERICB, VOLVB", "last price > 1 SEK", then, "1");
+        var f = new Fixture(some);
+        f.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        f.expect("4 orders", "1 1 BUY 1 900000 r0", "2 1 BUY 1 900000 r1", "3 1 BUY 1 900000 r2", "4 1 BUY 1 900000 r3");
+        f.in.time += 400_000_000;
+        f.in.trade(2, 90 * SEK, 1, 0, 0, true, true, true);
+        f.expect("the fifth in a second", "5 2 BUY 1 900000 r0");
+        equal(f.service.overRate(), 3L, "too many orders");
+        f.in.time += 599_999_999;
+        f.in.trade(2, 91 * SEK, 1, 0, 0, true, true, true);
+        f.expect("just less than a second");
+        f.in.time += 1;
+        f.in.trade(2, 92 * SEK, 1, 0, 0, true, true, true);
+        f.expect("a second, and the refused orders did not count", "6 2 BUY 1 920000 r1", "7 2 BUY 1 920000 r2", "8 2 BUY 1 920000 r3");
+
+        // A value of 1,000,000 a day in each currency.
+        String buy = "buy { quantity: 4000 shares, limit: last price }", sell = "sell { quantity: 6000 shares, limit: last price }";
+        String rules = rule("b", "XSTO", "ERICB", "last price > 1 SEK", buy, "2, 1 minutes apart") + rule("s", "XSTO", "VOLVB", "last price > 1 SEK", sell, "1")
+                + rule("e", "XSTO", "NOKIA", "last price > 1 EUR", sell, "1") + rule("one", "XSTO", "VOLVB", "today.volume > 1 shares",
+                "buy { quantity: 1 shares, limit: last price }", "1");
+        f = new Fixture(rules);
+        f.in.trade(1, 100 * SEK, 1, 0, 0, true, true, true);
+        f.expect("400,000", "1 1 BUY 4000 1000000 b");
+        f.in.trade(2, 100 * SEK + 100, 1, 0, 0, true, true, true);
+        f.expect("600,060 more is too much");
+        equal(f.service.overValue(), 1L, "too much value");
+        f.in.trade(2, 100 * SEK, 1, 0, 0, true, false, true);
+        f.expect("exactly the limit", "2 2 SELL 6000 1000000 s");
+        f.in.trade(2, 1 * SEK, 5, 0, 0, true, true, true);
+        f.expect("nothing is left, not even for 1 share of another rule");
+        f.in.trade(3, 100 * SEK, 1, 0, 0, true, true, true);
+        f.expect("another currency has its own limit", "3 3 SELL 6000 1000000 e");
+
+        // The orders before a restart count, also of a rule and an instrument that are no longer used.
+        var g = new Fixture(rule("new", "XSTO", "ERICB", "last price > 1 SEK", "buy { quantity: 1 shares, limit: last price }", "1"));
+        for (var o : f.raw) feed(g, o);
+        g.in.time += 60_000_000_000L;
+        g.in.trade(1, 100 * SEK, 1, 0, 0, true, true, true);
+        g.expect("the day's value is used up since before the restart");
+        g.in.time += 24 * 3_600_000_000_000L;
+        g.day(DAY.plusDays(1));
+        g.in.trade(1, 100 * SEK, 1, 0, 0, true, true, true);
+        g.expect("a new day", "1 1 BUY 1 1000000 new");
+
+        for (long[] bad : new long[][] {{0, 1}, {1, 0}, {1_000_001, 1}, {1, Long.MAX_VALUE / 10_000 + 1}}) {
+            try {
+                new SharedLimits((int) bad[0], bad[1], 1);
+            } catch (IllegalArgumentException e) {
+                checks++;
+                continue;
+            }
+            throw new AssertionError("limits " + Arrays.toString(bad));
+        }
+        var limits = new SharedLimits(1, 1, 1);
+        limits.sent(0, Safety.MAX_VALUE, Safety.MAX_VALUE, 0);
+        check(!limits.allowsValue(0, 1, 1), "an earlier order of enormous value leaves nothing");
+    }
+
+    private static void openOrders() {
+        String rules = rule("o", "XSTO", "ERICB", "position < 100 shares and open orders = 0 shares", "buy { quantity: 100 shares, limit: last price }", MINUTE);
+        var f = new Fixture(rules);
+        f.in.position(1, 0, true);
+        f.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        f.expect("nothing is open", "1 1 BUY 100 900000 o");
+        for (int i = 1; i < 5; i++) {
+            f.in.time += 60_000_000_000L;
+            f.in.position(1, i, true);
+        }
+        f.expect("the order is open, and nothing is filled");
+        f.in.update(1, 1, 60, true);
+        f.expect("60 shares are left");
+        f.in.update(1, 1, 80, true);
+        f.in.update(1, 1, 0, true);
+        f.expect("the rest is cancelled", "2 1 BUY 100 900000 o");
+        f.in.time += 60_000_000_000L;
+        f.in.update(1, 1, 0, true);
+        f.in.update(2, 2, 0, true);
+        equal(f.service.refused(), 0L, "an update that comes back, or of an instrument that no rule uses");
+        f.in.update(1, 3, 0, true);
+        f.in.update(1, 2, -1, true);
+        equal(f.service.refused(), 2L, "an order that was never sent, and a negative quantity");
+        f.in.reset(1, true);
+        f.in.position(1, 0, false);
+        f.in.totals(1, 90 * SEK, 1, 1, false);
+        f.in.phase(1, Phase.CONTINUOUS, false);
+        f.in.complete(1, true);
+        f.expect("the order is still open after a reset");
+        f.in.trade(1, 90 * SEK, 100, DESK, 0, true, true, false);
+        f.in.update(1, 2, 0, true);
+        f.expect("filled: the position and the open order change in one event");
+
+        // After a restart the orders and their updates are read again. The first is done and the second open.
+        var g = new Fixture(rules);
+        for (var o : f.raw) feed(g, o);
+        g.in.update(1, 1, 0, true);
+        g.in.time = f.in.time;
+        g.in.position(1, 0, true);
+        g.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        g.expect("an order from before the restart is open");
+        g.in.update(1, 2, 0, true);
+        g.expect("and then it is not", "3 1 BUY 100 900000 o");
+        g.in.time += 24 * 3_600_000_000_000L;
+        g.day(DAY.plusDays(1));
+        g.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        g.expect("nothing is open on a new day", "1 1 BUY 100 900000 o");
+
+        // Two rules in one event see the same values, and what they sent counts from the next event.
+        f = new Fixture(rule("a", "XSTO", "ERICB", "open orders < 5 shares", "buy { quantity: 5 shares, limit: last price }", MINUTE)
+                + rule("b", "XSTO", "ERICB", "open orders < 5 shares", "buy { quantity: 6 shares, limit: last price }", MINUTE)
+                + rule("c", "XSTO", "ERICB", "open orders = 11 shares", "sell { quantity: 7 shares, limit: last price }", MINUTE));
+        f.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        f.expect("two rules in one event", "1 1 BUY 5 900000 a", "2 1 BUY 6 900000 b");
+        f.in.trade(1, 90 * SEK, 1, 0, 0, true, true, true);
+        f.expect("what they sent, at the same price", "3 1 SELL 7 900000 c");
     }
 
     private static void restart() {
@@ -334,7 +623,7 @@ public final class RuleServiceTest {
         f.in.buffer.putShort(2, (short) 99);
         f.in.raw(100);                                                   // unknown
         f.in.currency(5, "USD");                                         // too late
-        f.in.day(DAY);
+        f.day(DAY);
         f.in.buffer.putByte(10, (byte) 13);
         f.in.raw(12);                                                    // month 13
         f.in.add(1, 9, Side.BUY, 5_000, 1, 0, false);
@@ -372,7 +661,7 @@ public final class RuleServiceTest {
         var sent = new ArrayList<Long>();
         var in = new Messages();
         var d = new NewOrderDecoder();
-        var s = new RuleService(new Settings(Orders.ALL, false, new int[0], 10), new Safety(), (b, o, l) -> {
+        var s = new RuleService(new Settings(Orders.ALL, false, new int[0], 10, PER_SECOND, DAILY_VALUE, 60, 60), new Safety(), (b, o, l) -> {
             if (fail[0]) throw new IllegalStateException("output");
             sent.add(d.wrapAndApplyHeader(b, o, new MessageHeaderDecoder()).instrumentId());
         });
@@ -382,6 +671,8 @@ public final class RuleServiceTest {
         in.instrument(2, 1, "XSTO", "VOLVB", 0, 100);
         s.load(rule("a", "XSTO", "ERICB, VOLVB", "last price > 1 SEK", "buy { quantity: 5 shares, limit: last price }", "1"));
         in.day(DAY);
+        in.phase(1, Phase.CONTINUOUS, true);
+        in.phase(2, Phase.CONTINUOUS, true);
         in.trade(1, 90 * SEK, 1, 0, 0, true, true, false);
         try {
             in.trade(2, 90 * SEK, 1, 0, 0, true, true, true);
@@ -400,26 +691,29 @@ public final class RuleServiceTest {
     /** All that has happened to an instrument since the start of the day or the last reset, and what the messages mean. */
     private static final class State {
         final Map<Long, Order> all = new LinkedHashMap<>(), own = new LinkedHashMap<>();
-        boolean complete, allWrong, ownWrong, totalsKnown;
+        final Map<Long, Long> open = new TreeMap<>();  // of the orders sent, which a reset does not change
+        boolean complete, allWrong, ownWrong, totalsKnown, trading, due;
         long last = MISSING, position = MISSING;
+        long lastTime, quoteTime;
         long volume, turnover;
-        long[] before = {MISSING, MISSING, MISSING, MISSING, MISSING, MISSING, MISSING};
+        long[] before;
 
         void clear(boolean complete) {
             all.clear();
             own.clear();
             this.complete = totalsKnown = complete;
-            allWrong = ownWrong = false;
-            last = MISSING;
+            allWrong = ownWrong = trading = due = false;
+            last = lastTime = quoteTime = MISSING;
             volume = turnover = 0;
         }
 
-        long[] values(boolean ownQuotes) {
-            long[] v = new long[7];
+        long[] values(boolean ownQuotes, long now) {
+            long[] v = new long[Values.FIELDS.length];
             Arrays.fill(v, MISSING);
+            v[7] = open.values().stream().mapToLong(q -> q).sum();
             if (!complete) return v;
-            v[0] = last;
-            if (ownQuotes ? !ownWrong : !allWrong) {
+            if (lastTime >= now - LAST_AGE * 1_000_000_000L) v[0] = last;
+            if (quoteTime >= now - QUOTE_AGE * 1_000_000_000L && (ownQuotes ? !ownWrong : !allWrong)) {
                 var orders = (ownQuotes ? own : all).values();
                 v[1] = orders.stream().filter(o -> o.side == Side.BUY).mapToLong(Order::price).max().orElse(MISSING);
                 v[2] = orders.stream().filter(o -> o.side == Side.SELL).mapToLong(Order::price).min().orElse(MISSING);
@@ -445,16 +739,16 @@ public final class RuleServiceTest {
         in.currency(1, "SEK");
         long[] ids = new long[instruments];
         for (int i = 0; i < instruments; i++) in.instrument(ids[i] = 1_000_003L * (i + 1), 1, "XSTO", "S" + i, 0, 10, 100 * SEK, 50, 101 * SEK, 100);
-        String[] operands = {"last price", "bid", "ask", "today.vwap", "spread", "position", "today.volume"};
+        String[] operands = {"last price", "bid", "ask", "today.vwap", "spread", "position", "today.volume", "open orders"};
         var text = new StringBuilder();
         for (int r = 0; r < 24; r++) {
             var when = new StringBuilder();
             for (int k = random.nextInt(3); k >= 0; k--) {
                 String op = random.nextBoolean() ? " < " : " >= ";
-                int a = random.nextInt(7);
+                int a = random.nextInt(8);
                 if (a < 4) when.append("0.").append(random.nextInt(90) + 10).append(random.nextBoolean() ? " % above " : " % below ").append(operands[a]).append(op).append(operands[random.nextInt(4)]);
                 else if (a == 4) when.append("spread").append(op).append("0.").append(random.nextInt(9) + 1).append(" SEK");
-                else when.append(operands[a]).append(op).append(random.nextInt(a == 5 ? 300 : 20_000)).append(" shares");
+                else when.append(operands[a]).append(op).append(random.nextInt(a == 5 ? 300 : a == 6 ? 20_000 : 60)).append(" shares");
                 if (k > 0) when.append(random.nextInt(3) == 0 ? " or " : " and ");
             }
             var names = new StringJoiner(", ");
@@ -463,13 +757,14 @@ public final class RuleServiceTest {
             if (random.nextBoolean()) names.add("S" + (first + 1) % 4);
             text.append(rule("r" + r, "XSTO", names.toString(), when.toString(), (random.nextBoolean() ? "buy" : "sell") + " { quantity: " + (r + 1)
                     + " shares, limit: 0." + (random.nextInt(90) + 10) + " % " + (random.nextBoolean() ? "above " : "below ") + operands[random.nextInt(4)] + " }",
-                    "400, 1 minutes apart"));
+                    "400, 1 minutes apart")
+                    .replace("09:00", random.nextInt(3) == 0 ? "09:00" : String.format("%02d:%02d", 9 + random.nextInt(3), random.nextInt(60))));
         }
         var orders = new ByteArrayOutputStream();
         var got = new ArrayList<String>();
         var decoder = new NewOrderDecoder();
         var h = new MessageHeaderDecoder();
-        var service = new RuleService(new Settings(quotes, ownBooks, new int[] {DESK, SYSTEM}, 400), new Safety(), (b, o, l) -> {
+        var service = new RuleService(new Settings(quotes, ownBooks, new int[] {DESK, SYSTEM}, 400, PER_SECOND, RANDOM_VALUE, LAST_AGE, QUOTE_AGE), new Safety(), (b, o, l) -> {
             record(orders, b, o, l);
             decoder.wrapAndApplyHeader(b, o, h);
             got.add(decoder.orderRef() + " " + decoder.time() + " " + decoder.instrumentId() + " " + decoder.side() + " " + decoder.quantity() + " " + decoder.limitPrice() + " " + decoder.rule());
@@ -506,13 +801,24 @@ public final class RuleServiceTest {
                 }
             };
         }
-        var engine = new Engine(rules, limited, instruments, 1, (r, i, buy, q, limit) ->
-                wanted.add(++ref[0] + " " + in.time + " " + ids[i] + " " + (buy ? Side.BUY : Side.SELL) + " " + q + " " + limit + " " + rules.get(r).name()), new Safety());
+        var states = new State[instruments];
+        for (int i = 0; i < instruments; i++) states[i] = new State();
+        var times = new ArrayList<Long>();  // of the day's orders
+        long[] value = {0};                 // and their sum, all in one currency
+        var engine = new Engine(rules, limited, instruments, 1, new Engine.OrderSink() {
+            @Override public boolean allows(int i, long q, long limit, long time) {
+                return value[0] + q * limit <= RANDOM_VALUE * SEK && times.stream().filter(t -> t > time - 1_000_000_000).count() < PER_SECOND;
+            }
+            @Override public void order(int r, int i, boolean buy, long q, long limit) {
+                times.add(in.time);
+                value[0] += q * limit;
+                states[i].open.put(++ref[0], q);
+                wanted.add(ref[0] + " " + in.time + " " + ids[i] + " " + (buy ? Side.BUY : Side.SELL) + " " + q + " " + limit + " " + rules.get(r).name());
+            }
+        }, new Safety());
         int[] uses = new int[instruments];
         for (var r : rules) for (int i : r.instruments()) uses[i] |= Measure.usedBy(r);
 
-        var states = new State[instruments];
-        for (int i = 0; i < instruments; i++) states[i] = new State();
         var touched = new LinkedHashSet<Integer>();
         long nextId = 1;
         boolean ownQuotes = quotes == Orders.OWN;
@@ -523,28 +829,39 @@ public final class RuleServiceTest {
             in.day(date);
             engine.startDay(date);
             ref[0] = 0;
+            value[0] = 0;
+            times.clear();
+            var closed = new ArrayList<long[]>();  // the times and instruments of windows that have not opened yet
+            for (var r : rules) for (int i : r.instruments()) closed.add(new long[] {Engine.nanos(date.atTime(r.from()).atZone(r.zone())), i});
+            closed.sort(Arrays::compare);
             touched.clear();
             for (var s : states) {
                 s.clear(true);
-                s.before = s.values(ownQuotes);
+                s.open.clear();
+                s.before = s.values(ownQuotes, in.time);
+                s.trading = true;
             }
+            for (long id : ids) in.phase(id, Phase.CONTINUOUS, true);
             for (int n = 0; n < 12_000; n++) {
                 in.time += random.nextInt(5) == 0 ? random.nextLong(10_000_000_000L) : random.nextInt(1_000);
                 int i = random.nextInt(instruments);
                 var s = states[i];
                 long id = ids[i];
-                boolean end = random.nextInt(4) > 0, used = uses[i] != 0;
+                boolean end = random.nextInt(4) > 0, used = uses[i] != 0, seen = used;  // whether a rule needs the message
                 boolean usesBook = (uses[i] & Measure.bits(Measure.Input.ORDERS)) != 0;
                 boolean hasAll = usesBook && !ownQuotes, hasOwn = used && (ownBooks || usesBook && ownQuotes);
                 middle = Math.max(95 * SEK, Math.min(105 * SEK, middle + 10 * (random.nextInt(21) - 10)));
                 long price = middle + 50 * (random.nextInt(41) - 20);
                 long quantity = 1 + random.nextInt(100);
                 int kind = random.nextInt(100);
+                boolean tracked = (uses[i] & Measure.OPEN_ORDERS.bit()) != 0;
                 // An order of this instrument that is in the market, as far as the model knows.
                 var known = hasAll ? s.all : s.own;
                 Long some = known.isEmpty() ? null : new ArrayList<>(known.keySet()).get(random.nextInt(known.size()));
                 boolean many = known.size() > 40;
                 if (kind < 45 && !(many && some != null)) {
+                    seen = hasAll || hasOwn;
+                    s.quoteTime = in.time;
                     var side = random.nextBoolean() ? Side.BUY : Side.SELL;
                     long origin = new long[] {0, DESK, SYSTEM, OTHER}[random.nextInt(4)];
                     if (random.nextInt(2_000) == 0) quantity = 0;
@@ -561,6 +878,8 @@ public final class RuleServiceTest {
                         else s.own.put(newId, o);
                     }
                 } else if (kind < 75 && some != null) {
+                    seen = hasAll || hasOwn;
+                    s.quoteTime = in.time;
                     var o = known.get(some);
                     int what = many ? 1 : random.nextInt(3);
                     long oldId = random.nextInt(3_000) == 0 ? 1L << 40 : some;
@@ -592,6 +911,27 @@ public final class RuleServiceTest {
                             else if (book == s.all) s.allWrong = true;
                         }
                     }
+                } else if (kind >= 75 && kind < 82 && !s.open.isEmpty()) {
+                    seen = tracked;
+                    long number = new ArrayList<>(s.open.keySet()).get(random.nextInt(s.open.size()));
+                    long left = s.open.get(number), open = random.nextBoolean() ? 0 : random.nextLong(left + 1);
+                    int what = random.nextInt(60);
+                    if (what == 0) open = -1;
+                    if (what == 1) open = left + 1;       // an earlier update
+                    if (what == 2) number = ref[0] + 1;   // never sent
+                    if (what == 3) number = 1;            // often closed long ago
+                    in.update(id, number, open, end);
+                    Long old = s.open.get(number);
+                    if (old != null && open >= 0 && open < old) {
+                        if (open == 0) s.open.remove(number);
+                        else s.open.put(number, open);
+                    }
+                } else if (kind == 82 || kind == 83) {
+                    int phase = random.nextInt(3) > 0 ? Phase.CONTINUOUS.value() : random.nextInt(5);  // 4 does not exist
+                    in.phase(id, phase, end);
+                    boolean trading = phase == Phase.CONTINUOUS.value();
+                    s.due |= trading && !s.trading;
+                    s.trading = trading;
                 } else if (kind < 96) {
                     long[] origins = {0, 0, 0, DESK, SYSTEM, OTHER};
                     long buyer = origins[random.nextInt(6)], seller = origins[random.nextInt(6)];
@@ -604,7 +944,10 @@ public final class RuleServiceTest {
                         s.position = MISSING;
                     } else {
                         int sign = cancel ? -1 : 1;
-                        if (last && !cancel) s.last = price;
+                        if (last && !cancel) {
+                            s.last = price;
+                            s.lastTime = in.time;
+                        }
                         if (counts) {
                             s.volume += sign * quantity;
                             s.turnover += sign * quantity * price;
@@ -614,6 +957,7 @@ public final class RuleServiceTest {
                         if (s.position != MISSING) s.position += sign * change;
                     }
                 } else if (kind < 98) {
+                    seen = (uses[i] & Measure.POSITION.bit()) != 0;
                     s.position = random.nextInt(400) - 100;
                     in.position(id, s.position, end);
                 } else if (random.nextInt(4) == 0) {
@@ -622,27 +966,38 @@ public final class RuleServiceTest {
                     in.reset(id, end);
                 } else if (random.nextInt(3) > 0) {
                     s.complete = true;
+                    s.quoteTime = in.time;
                     in.complete(id, end);
                 } else {
                     s.last = random.nextInt(4) == 0 ? MISSING : price;
                     s.volume = random.nextInt(20_000);
                     s.turnover = s.volume * (price - 20) + random.nextInt(100);
                     s.totalsKnown = true;
-                    in.totals(id, s.last, s.volume, s.turnover, end);
+                    s.lastTime = new long[] {in.time, in.time - random.nextInt(2 * LAST_AGE) * 1_000_000_000L, MISSING}[random.nextInt(3)];
+                    in.totals(id, s.last, s.lastTime, s.volume, s.turnover, end);
                 }
-                if (used) touched.add(i);
+                if (seen) touched.add(i);
                 if (!end) continue;
+                for (; !closed.isEmpty() && closed.getFirst()[0] <= in.time; closed.removeFirst()) {
+                    int j = (int) closed.getFirst()[1];
+                    touched.add(j);
+                    states[j].due = true;
+                }
                 for (int j : touched) {
-                    var v = states[j].values(ownQuotes);
+                    var v = states[j].values(ownQuotes, in.time);
                     boolean changed = false;
                     var t = new Values();
                     t.instrument = j;
-                    for (int f = 0; f < 7; f++) {
+                    for (int f = 0; f < v.length; f++) {
                         t.set(f, v[f]);
                         changed |= (uses[j] >> f & 1) != 0 && v[f] != states[j].before[f];
                     }
                     states[j].before = v;
-                    if (changed) engine.onUpdate(in.time, t);
+                    states[j].due |= changed;
+                    if (states[j].due && states[j].trading) {
+                        states[j].due = false;
+                        engine.onUpdate(in.time, t);
+                    }
                 }
                 touched.clear();
                 if (!got.equals(wanted)) {
@@ -659,6 +1014,8 @@ public final class RuleServiceTest {
         }
         if (keep) golden(quotes + "-" + ownBooks, in, text.toString(), orders.toByteArray(), service);
         check(service.refused() > 0, "no errors were tried");
+        overRate += service.overRate();
+        overValue += service.overValue();
         return orders.size() / 60;
     }
 
@@ -669,7 +1026,7 @@ public final class RuleServiceTest {
         Files.write(folder.resolve(name + ".in"), in.all.toByteArray());
         Files.writeString(folder.resolve(name + ".rules"), rules);
         Files.write(folder.resolve(name + ".out"), orders);
-        Files.writeString(folder.resolve(name + ".counts"), service.refused() + " " + service.unknownOrders() + "\n");
+        Files.writeString(folder.resolve(name + ".counts"), service.refused() + " " + service.unknownOrders() + " " + service.overRate() + " " + service.overValue() + "\n");
     }
 
     public static void main(String[] args) throws IOException {
@@ -677,6 +1034,11 @@ public final class RuleServiceTest {
         books();
         unrounded();
         positions();
+        phases();
+        openOrders();
+        sharedLimits();
+        oldValues();
+        windows();
         restart();
         errors();
         failingOutput();
@@ -696,6 +1058,7 @@ public final class RuleServiceTest {
                     if (round == 0) System.out.println("service with quotes from " + quotes + (own ? " and own books" : "") + ": about " + orders + " orders");
                     check(orders > 200, "too few orders to show anything: " + orders);
                 }
+        check(overRate > 0 && overValue > 0, "the shared limits were not reached: " + overRate + ", " + overValue);
         System.out.println(checks + " service checks passed");
     }
 }

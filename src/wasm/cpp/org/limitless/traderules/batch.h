@@ -36,6 +36,7 @@ public:
     const int64_t* limits() const { return reinterpret_cast<const int64_t*>(memory + limitsAt); }
 
     static constexpr size_t BITS = 64;
+    static_assert(sizeof(Values) <= BITS);
 };
 
 }  // namespace org::limitless::traderules

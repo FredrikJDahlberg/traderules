@@ -13,13 +13,13 @@ namespace org::limitless::traderules {
 constexpr int64_t MISSING = std::numeric_limits<int64_t>::min();
 /// Offsets are whole millionths, so comparisons are exact integer arithmetic.
 constexpr int64_t SCALE = 1'000'000;
-constexpr int FIELD_COUNT = 7;
+constexpr int FIELD_COUNT = 8;
 constexpr int CONSTANT = -1;
 
 /// Market and position values. Prices are in 1/10,000 of the currency unit. Copied as it is to WebAssembly memory.
 struct Values {
     int64_t last = MISSING, bid = MISSING, ask = MISSING, spread = MISSING;
-    int64_t position = MISSING, vwap = MISSING, volume = MISSING;
+    int64_t position = MISSING, vwap = MISSING, volume = MISSING, openOrders = MISSING;
     int64_t field(int i) const { return (&last)[i]; }
     int64_t& field(int i) { return (&last)[i]; }
 };

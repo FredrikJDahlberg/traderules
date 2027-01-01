@@ -37,7 +37,9 @@ void compare(const std::filesystem::path& file) {
     std::string in = contents(base + ".in"), out = contents(base + ".out");
     Recorder recorder;
     Safety safety;
-    RuleService service({quotes, ownBooks, {7, 9}, 400}, safety, recorder);
+    // In the random messages the limits are lower and the values are soon too old, as in Java's test.
+    bool fixed = name.find("-case") != std::string::npos;
+    RuleService service({quotes, ownBooks, {7, 9}, 400, 5, fixed ? 1'000'000 : 300'000, fixed ? 1'800 : 120, fixed ? 600 : 15}, safety, recorder);
     size_t messages = 0;
     bool loaded = false;
     for (size_t at = 0; at < in.size(); messages++) {
@@ -55,7 +57,8 @@ void compare(const std::filesystem::path& file) {
             throw std::runtime_error(name + ": the orders differ from Java's after message " + std::to_string(messages));
     }
     if (recorder.all.size() != out.size()) throw std::runtime_error(name + ": fewer orders than Java's");
-    std::string counts = std::to_string(service.refused()) + " " + std::to_string(service.unknownOrders()) + "\n";
+    std::string counts = std::to_string(service.refused()) + " " + std::to_string(service.unknownOrders()) + " " +
+                         std::to_string(service.overRate()) + " " + std::to_string(service.overValue()) + "\n";
     if (counts != contents(base + ".counts")) throw std::runtime_error(name + ": other messages were refused than in Java");
     std::cout << name << ": " << messages << " messages, " << out.size() << " bytes of orders, the same as Java's\n";
 }

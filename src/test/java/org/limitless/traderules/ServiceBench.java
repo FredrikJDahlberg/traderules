@@ -23,6 +23,7 @@ public final class ServiceBench {
         m.currency(1, "SEK");
         for (int i = 0; i < INSTRUMENTS; i++) m.instrument(i + 1, 1, "XSTO", "S" + i, 0, 100);
         m.day(LocalDate.of(2026, 12, 28));
+        for (int i = 0; i < INSTRUMENTS; i++) m.phase(i + 1, Phase.CONTINUOUS, true);
         var orders = new ArrayList<List<Order>>();
         long[] middle = new long[INSTRUMENTS];
         for (int i = 0; i < INSTRUMENTS; i++) {
@@ -76,7 +77,7 @@ public final class ServiceBench {
         var buffer = new UnsafeBuffer(java.nio.ByteBuffer.allocateDirect(bytes.length));
         buffer.putBytes(0, bytes);
         long[] orders = {0};
-        var service = new RuleService(new RuleService.Settings(RuleService.Orders.ALL, false, new int[] {7}, 100_000), new Safety(), (b, o, l) -> orders[0]++);
+        var service = new RuleService(new RuleService.Settings(RuleService.Orders.ALL, false, new int[] {7}, 100_000, 1_000, 1_000_000_000_000L, 900, 900), new Safety(), (b, o, l) -> orders[0]++);
         int at = 0;
         while (buffer.getShort(at + 4 + 2) != StartOfDayDecoder.TEMPLATE_ID) {
             service.onMessage(buffer, at + 4, buffer.getInt(at));

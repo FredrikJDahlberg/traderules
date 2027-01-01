@@ -19,7 +19,7 @@ namespace {
 
 using namespace batching;
 
-const char* const NAMES[] = {"$last", "$bid", "$ask", "$spread", "$position", "$vwap", "$volume"};
+const char* const NAMES[] = {"$last", "$bid", "$ask", "$spread", "$position", "$vwap", "$volume", "$openOrders"};
 const char* const PARAMETERS = "(param $list i32) (param $count i32) (param $tickSize i64) (result i32)";
 
 std::string str(int64_t v) { return std::to_string(v); }

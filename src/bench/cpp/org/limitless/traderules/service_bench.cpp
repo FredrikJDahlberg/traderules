@@ -37,7 +37,7 @@ int main(int, char** args) {
     const std::string folder = args[1], in = contents(folder + "/service-bench.in");
     Counter counter;
     Safety safety;
-    RuleService service({Orders::ALL, false, {7}, 100'000}, safety, counter);
+    RuleService service({Orders::ALL, false, {7}, 100'000, 1'000, 1'000'000'000'000, 900, 900}, safety, counter);
     auto lengthAt = [&](size_t at) {
         uint32_t length;
         std::memcpy(&length, &in[at], 4);

@@ -10,8 +10,8 @@
 
 /// Updates as text: a header, then a line per update, in the order of time. An empty value is missing.
 ///
-///     time,instrument,last,bid,ask,spread,position,vwap,volume
-///     2026-03-27T08:00:00.000000000Z,S0@XSTO,100.05,100.00,100.10,0.10,500,99.98,120000
+///     time,instrument,last,bid,ask,spread,position,vwap,volume,openOrders
+///     2026-03-27T08:00:00.000000000Z,S0@XSTO,100.05,100.00,100.10,0.10,500,99.98,120000,0
 ///
 /// Times are UTC. Prices have up to four decimals; more are rounded. The columns may come in any order, and other columns
 /// are skipped. Without a spread column, the spread is computed from bid and ask.
@@ -60,7 +60,7 @@ inline int64_t number(const std::string& s, bool price) {
     return int64_t(s[0] == '-' ? -v : v);
 }
 
-inline bool isPrice(int field) { return field != 4 && field != 6; }
+inline bool isPrice(int field) { return field != 4 && field < 6; }
 
 inline std::string timeText(int64_t nanos) {
     time_t seconds = nanos / 1'000'000'000;
@@ -85,9 +85,9 @@ inline int64_t timeFrom(const std::string& s) {
     return int64_t(timegm(&t)) * 1'000'000'000 + nanos;
 }
 
-inline const char* const COLUMNS[] = {"last", "bid", "ask", "spread", "position", "vwap", "volume"};
+inline const char* const COLUMNS[] = {"last", "bid", "ask", "spread", "position", "vwap", "volume", "openOrders"};
 
-inline void header(std::ostream& out) { out << "time,instrument,last,bid,ask,spread,position,vwap,volume\n"; }
+inline void header(std::ostream& out) { out << "time,instrument,last,bid,ask,spread,position,vwap,volume,openOrders\n"; }
 inline void write(std::ostream& out, const Event& e, const std::string& instrument) {
     out << timeText(e.time) << "," << instrument;
     for (int f = 0; f < FIELD_COUNT; f++) out << "," << number(e.values.field(f), isPrice(f));

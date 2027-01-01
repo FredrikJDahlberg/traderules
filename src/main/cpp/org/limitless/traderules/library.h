@@ -12,14 +12,14 @@
 /// Compiling generated C++ and loading it into this process.
 namespace org::limitless::traderules {
 
-inline const char* const FIELDS[] = {"last", "bid", "ask", "spread", "position", "vwap", "volume"};
+inline const char* const FIELDS[] = {"last", "bid", "ask", "spread", "position", "vwap", "volume", "openOrders"};
 
 /// What generated code starts with. MISSING, SCALE and the rounding are those of the engine.
 /// The types are the engine's own, by name and namespace, as the checked build compares the functions' types.
 inline const char* const PRELUDE = R"(using i64 = __INT64_TYPE__;
 using u64 = __UINT64_TYPE__;
 namespace org::limitless::traderules {
-struct Values { i64 last, bid, ask, spread, position, vwap, volume; };
+struct Values { i64 last, bid, ask, spread, position, vwap, volume, openOrders; };
 struct Match { i64 index, limit; };
 }
 using org::limitless::traderules::Values;

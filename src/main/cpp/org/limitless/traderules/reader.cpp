@@ -68,7 +68,7 @@ struct Reader {
 
     Typed level(Parser::LevelContext* c) const {
         static const std::map<std::string, int> fields = {{"price", 0},    {"bid", 1},  {"ask", 2},   {"spread", 3},
-                                                          {"position", 4}, {"vwap", 5}, {"volume", 6}};
+                                                          {"position", 4}, {"vwap", 5}, {"volume", 6}, {"orders", 7}};
         int field = fields.at(c->field()->stop->getText());
         int64_t factor = SCALE;
         if (c->number()) {

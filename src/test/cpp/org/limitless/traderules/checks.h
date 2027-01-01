@@ -31,7 +31,7 @@ inline std::vector<std::string> lines(const std::string& text) {
 }
 
 inline std::string show(const Values& t) {
-    static const char* const names[] = {"last", "bid", "ask", "spread", "position", "vwap", "volume"};
+    static const char* const names[] = {"last", "bid", "ask", "spread", "position", "vwap", "volume", "openOrders"};
     std::string s = "update:";
     for (int f = 0; f < FIELD_COUNT; f++)
         s += std::string(" ") + names[f] + "=" + (t.field(f) == MISSING ? "missing" : std::to_string(t.field(f)));
@@ -42,7 +42,7 @@ template <class With>
 void fuzz(With with, const std::vector<std::string>& versions) {
     auto texts = lines(slurp("fuzz.txt"));
     auto cases = longs("fuzz.bin");
-    int n = int(texts.size()), perRule = int(cases.size() / 9 / texts.size());
+    int n = int(texts.size()), perRule = int(cases.size() / (FIELD_COUNT + 2) / texts.size());
     // Each rule has its own updates, so each gets its own instrument.
     std::string all;
     for (int i = 0; i < n; i++) {
@@ -56,7 +56,7 @@ void fuzz(With with, const std::vector<std::string>& versions) {
         with(version, "", rules, lists, [&]<class E>(E& e) {
             const int64_t* c = cases.data();
             for (int i = 0; i < n; i++)
-                for (int k = 0; k < perRule; k++, c += 9) {
+                for (int k = 0; k < perRule; k++, c += FIELD_COUNT + 2) {
                     Values t = values(c);
                     Match own{};
                     const Match* m = nullptr;
@@ -72,12 +72,12 @@ void fuzz(With with, const std::vector<std::string>& versions) {
                         if (found) own.limit = e.limit(i, 0, t);
                         m = &own;
                     }
-                    bool expected = c[7] == 1;
+                    bool expected = c[FIELD_COUNT] == 1;
                     yes += expected;
                     total++;
-                    bool ok = found == expected && (!expected || (m->index == 0 && m->limit == c[8]));
+                    bool ok = found == expected && (!expected || (m->index == 0 && m->limit == c[FIELD_COUNT + 1]));
                     check(ok, version + " gives " + (found ? "true, limit " + std::to_string(m->limit) : "false") +
-                                  ", Java's interpreter " + (expected ? "true, limit " + std::to_string(c[8]) : "false") +
+                                  ", Java's interpreter " + (expected ? "true, limit " + std::to_string(c[FIELD_COUNT + 1]) : "false") +
                                   "\nrule: " + texts[i] + "\n" + show(t));
                 }
         });
@@ -104,7 +104,7 @@ void sameWorkload(With with, const std::vector<std::string>& versions) {
             auto own = workload::updates(data, 5'000);
             for (int i = 0; i < 5'000; i++)
                 for (int f = 0; f < FIELD_COUNT; f++)
-                    check(own[i].field(f) == v[i * 7 + f], name + ": update " + std::to_string(i) + " differs from Java's");
+                    check(own[i].field(f) == v[i * FIELD_COUNT + f], name + ": update " + std::to_string(i) + " differs from Java's");
             auto expected = lines(slurp(name + ".orders"));
             check(data != "FIRES" || !expected.empty(), "no orders");
             auto rules = readRules(text, workload::names(5), "SEK");
@@ -115,7 +115,7 @@ void sameWorkload(With with, const std::vector<std::string>& versions) {
                     Engine engine(rules, lists, e, orders);
                     engine.startDay(2026, 1, 2);
                     int64_t time = localNanos(2026, 1, 2, 9 * 60, "Europe/Stockholm");
-                    for (int i = 0; i < 5'000; i++) engine.onUpdate(time += 5'000'000'000, i % 5, values(&v[(5'000 + i) * 7]));
+                    for (int i = 0; i < 5'000; i++) engine.onUpdate(time += 5'000'000'000, i % 5, values(&v[(5'000 + i) * FIELD_COUNT]));
                 });
                 check(orders.list == expected, version + " " + name + ": orders differ from Java's");
             }
@@ -246,7 +246,7 @@ void mixed(With with, const std::vector<std::string>& versions) {
                         Engine engine(rules, lists, e, orders);
                         engine.startDay(2026, 1, 2);
                         int64_t time = localNanos(2026, 1, 2, 9 * 60, "Europe/Stockholm");
-                        for (int i = 0; i < 4'096; i++) engine.onUpdate(time += 100'000'000, i % instruments, values(&v[i * 7]));
+                        for (int i = 0; i < 4'096; i++) engine.onUpdate(time += 100'000'000, i % instruments, values(&v[i * FIELD_COUNT]));
                     },
                     sample, numbers);
                 check(!expected.empty() && orders.list == expected, version + " " + name + end + ": orders differ from Java's");

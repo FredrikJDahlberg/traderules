@@ -46,7 +46,8 @@ public final class Safety {
      * object, or one that is valid until the next call.
      */
     Values clean(Values t) {
-        if (real(t.last) && real(t.bid) && real(t.ask) && real(t.spread) && real(t.position) && real(t.vwap) && real(t.volume)) return t;
+        if (real(t.last) && real(t.bid) && real(t.ask) && real(t.spread) && real(t.position) && real(t.vwap) && real(t.volume)
+                && real(t.openOrders)) return t;
         badValues += copy(t, cleaned);
         return cleaned;
     }

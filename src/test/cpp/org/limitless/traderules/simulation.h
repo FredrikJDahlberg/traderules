@@ -97,6 +97,7 @@ private:
         t.spread = spread;
         t.position = i.position;
         t.volume = i.volume;
+        t.openOrders = upTo(2) ? 0 : 100 * upTo(20);
         if (i.volume) {
             t.last = i.last;
             t.vwap = int64_t(i.traded / i.volume);

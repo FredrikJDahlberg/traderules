@@ -33,8 +33,8 @@ static void handwritten() {
         Interpreted interpreted(rules, lists, 100);
         HandwrittenMixed handwritten(numbers, lists, 100);
         for (size_t k = 0; k < 100'000; k++) {  // with a missing value
-            Values t = values(&v[k % 4'096 * 7]);
-            t.field(int(k / 3 % 7)) = MISSING;
+            Values t = values(&v[k % 4'096 * FIELD_COUNT]);
+            t.field(int(k / 3 % FIELD_COUNT)) = MISSING;
             int instrument = int(k % size_t(instruments));
             size_t i = k / size_t(instruments) % lists[instrument].size();
             check(interpreted.test(instrument, i, t) == handwritten.test(instrument, i, t) &&
@@ -194,7 +194,7 @@ static void feeds() {
     feed::header(file);
     std::vector<feed::Event> events;
     for (int64_t v : {int64_t(0), int64_t(1), int64_t(-1), int64_t(-10'001), int64_t(1'000'500), most, -most, MISSING})
-        events.push_back({1'774'771'200'000'000'000 + int64_t(events.size()), int(events.size() % 2), {v, 1, 2, v, v, v, v}});
+        events.push_back({1'774'771'200'000'000'000 + int64_t(events.size()), int(events.size() % 2), {v, 1, 2, v, v, v, v, v}});
     for (auto& e : events) feed::write(file, e, e.instrument ? "B" : "A");
     std::map<std::string, int> names;
     auto back = feed::read(file, names);

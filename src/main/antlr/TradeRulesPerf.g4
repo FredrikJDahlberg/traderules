@@ -23,6 +23,7 @@ operand     : level
             | number 'shares' ;
 level       : (number ('%' | 'bps') ('above' | 'below'))? field ;
 field       : 'last' 'price' | 'bid' | 'ask' | 'spread' | 'position'
+            | 'open' 'orders'
             | 'today' '.' ('vwap' | 'volume') ;
 
 action      : ('buy' | 'sell') '{' 'quantity' ':' INT 'shares' ','

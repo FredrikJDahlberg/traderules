@@ -29,7 +29,7 @@ public final class RulesTest {
     }
 
     private static void write(DataOutputStream out, Values t) throws IOException {
-        for (int f = 0; f < 7; f++) out.writeLong(t.get(f));
+        for (int f = 0; f < Values.FIELDS.length; f++) out.writeLong(t.get(f));
     }
 
     private static void check(boolean ok, String what) {
@@ -75,6 +75,7 @@ public final class RulesTest {
         t.position = 100;
         t.vwap = 1_000_000;
         t.volume = 50_000;
+        t.openOrders = 300;
         return t;
     }
 
@@ -85,6 +86,7 @@ public final class RulesTest {
         holds("last price = 50 bps below today.vwap", t, true);
         holds("last price < 0.4999 % below today.vwap", t, true);
         holds("spread <= 0.20 SEK and position = 100 shares", t, true);
+        holds("open orders = 300 shares and position < open orders", t, true);
         holds("not (bid > 99.5 SEK or ask < 99 SEK)", t, true);
         t.vwap = Values.MISSING;
         holds("last price < today.vwap", t, false);
@@ -242,7 +244,7 @@ public final class RulesTest {
             var interpreter = new Interpreter(rules.get(i));
             for (int k = 0; k < 500; k++) {
                 var t = new Values();
-                for (int f = 0; f < 7; f++)
+                for (int f = 0; f < Values.FIELDS.length; f++)
                     t.set(f, random.nextInt(8) == 0 ? Values.MISSING : 9_900 + random.nextInt(200));
                 boolean expected = interpreter.test(t);
                 long limit = interpreter.limit(t, 100);
@@ -272,7 +274,7 @@ public final class RulesTest {
         if (interpreted.equals(actual)) return;
         var b = new StringBuilder(what).append(" gives ").append(actual).append(", the interpreter ").append(interpreted)
             .append("\nseed: ").append(seed).append("\nrule: ").append(rule).append("update:");
-        for (int f = 0; f < 7; f++)
+        for (int f = 0; f < Values.FIELDS.length; f++)
             b.append(' ').append(Values.FIELDS[f]).append('=').append(t.get(f) == Values.MISSING ? "missing" : t.get(f));
         throw new AssertionError(b);
     }
@@ -280,7 +282,7 @@ public final class RulesTest {
     private static String level(Random r, boolean price) {
         String offset = r.nextBoolean() ? "" : r.nextInt(100) + (r.nextBoolean() ? " bps " : "." + r.nextInt(10) + " bps ") + (r.nextBoolean() ? "above " : "below ");
         return offset + (price ? List.of("last price", "bid", "ask", "spread", "today.vwap").get(r.nextInt(5))
-            : r.nextBoolean() ? "position" : "today.volume");
+            : List.of("position", "today.volume", "open orders").get(r.nextInt(3)));
     }
 
     private static String condition(Random r, int depth) {
@@ -329,7 +331,7 @@ public final class RulesTest {
                     int yes = 0, no = 0;
                     for (int j = 0; j < 300; j++) {
                         var t = new Values();
-                        for (int f = 0; f < 7; f++)
+                        for (int f = 0; f < Values.FIELDS.length; f++)
                             t.set(f, random.nextInt(20) == 0 ? Values.MISSING : 9_700 + random.nextInt(500));
                         long[] bits = new long[(copies + 63) / 64];
                         for (var batch : batches) batch.evaluate(t, 100, bits, limits);
@@ -375,7 +377,7 @@ public final class RulesTest {
                 for (var t : updates) write(out, t);  // as the benchmark uses them, before the changes below
                 var random = new Random(3);
                 for (var t : updates) {
-                    if (random.nextInt(4) == 0) t.set(random.nextInt(7), Values.MISSING);
+                    if (random.nextInt(4) == 0) t.set(random.nextInt(Values.FIELDS.length), Values.MISSING);
                     if (random.nextInt(4) == 0 && t.vwap != Values.MISSING)
                         t.last = t.vwap - t.vwap * random.nextInt(20_000) / 1_000_000;
                 }
@@ -441,7 +443,7 @@ public final class RulesTest {
         for (int i = 0; i < sample.length; i++) {
             sample[i] = new Values();
             sample[i].instrument = i % instruments;
-            for (int f = 0; f < 7; f++) sample[i].set(f, 9_900 + random.nextInt(200));
+            for (int f = 0; f < Values.FIELDS.length; f++) sample[i].set(f, 9_900 + random.nextInt(200));
         }
         var sampled = BatchCompiler.compile(rules, lists, sample);
         int yes = 0, no = 0, some = 0;
@@ -453,7 +455,7 @@ public final class RulesTest {
             long[] sampledBits = new long[bits.length], sampledLimits = new long[limits.length];
             for (int k = 0; k < 200; k++) {
                 var t = new Values();
-                for (int f = 0; f < 7; f++)
+                for (int f = 0; f < Values.FIELDS.length; f++)
                     t.set(f, random.nextInt(16) == 0 ? Values.MISSING : random.nextInt(50) == 0 ? -random.nextInt(3) : 9_900 + random.nextInt(200));
                 Arrays.fill(bits, 0);
                 Arrays.fill(sampledBits, 0);
@@ -605,7 +607,7 @@ public final class RulesTest {
             var random = new Random(17);
             long[] odd = {Values.MISSING, 0, -1, Long.MAX_VALUE, -Long.MAX_VALUE, Safety.MAX_VALUE, Safety.MAX_VALUE + 1, -Safety.MAX_VALUE,
                 900_000, 1_100_000};
-            for (var t : updates) if (random.nextInt(3) == 0) t.set(random.nextInt(7), odd[random.nextInt(odd.length)]);
+            for (var t : updates) if (random.nextInt(3) == 0) t.set(random.nextInt(Values.FIELDS.length), odd[random.nextInt(odd.length)]);
             try (var out = golden(name + ".bin")) {
                 for (var t : updates) write(out, t);
             }
@@ -678,8 +680,8 @@ public final class RulesTest {
                 var handwritten = Workload.evaluators(Version.HANDWRITTEN, null, rules);
                 for (int i = 0; i < 100_000; i++) {  // with a missing value
                     var t = new Values();
-                    for (int f = 0; f < 7; f++) t.set(f, updates[i % updates.length].get(f));
-                    t.set(random.nextInt(7), Values.MISSING);
+                    for (int f = 0; f < Values.FIELDS.length; f++) t.set(f, updates[i % updates.length].get(f));
+                    t.set(random.nextInt(Values.FIELDS.length), Values.MISSING);
                     int r = i % n[0];
                     boolean match = interpreted[r].test(t);
                     check(match == handwritten[r].test(t) && interpreted[r].limit(t, 100) == handwritten[r].limit(t, 100),

@@ -39,6 +39,9 @@ class Engine {
     void send(Active& a, int64_t time, int instrument, int64_t limit, const Values& t) {
         if (a.tickSizes) limit = a.tickSizes->round(limit, a.buy);
         if (safety && (safety->stopped.load(std::memory_order_relaxed) || !safety->allows(a.quantity, limit, t))) return;
+        // For limits that the rules share, if the sink has any.
+        if constexpr (requires { sink.allows(instrument, a.quantity, limit, time); })
+            if (!sink.allows(instrument, a.quantity, limit, time)) return;
         a.sent(time);
         sink.order(a.id, instrument, a.buy, a.quantity, limit);
     }
@@ -77,6 +80,16 @@ public:
                 to = std::max(to, a.to);
             }
         }
+    }
+
+    /// When the windows of the day open, and for which instrument, in the order of time.
+    std::vector<std::pair<int64_t, int>> openings() const {
+        std::vector<std::pair<int64_t, int>> all;
+        for (size_t i = 0; i < byInstrument.size(); i++)
+            for (const Active& a : byInstrument[i]) all.emplace_back(a.from, int(i));
+        std::sort(all.begin(), all.end());
+        all.erase(std::unique(all.begin(), all.end()), all.end());
+        return all;
     }
 
     /// Counts an order that the rule sent earlier in the day, before a restart.

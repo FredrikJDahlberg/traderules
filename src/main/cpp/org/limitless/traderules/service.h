@@ -9,6 +9,7 @@
 #include "org/limitless/traderules/engine.h"
 #include "org/limitless/traderules/generated.h"
 #include "org/limitless/traderules/measure.h"
+#include "org/limitless/traderules/shared_limits.h"
 #include "org_limitless_traderules_sbe/Currency.h"
 #include "org_limitless_traderules_sbe/DayTotals.h"
 #include "org_limitless_traderules_sbe/Instrument.h"
@@ -20,10 +21,12 @@
 #include "org_limitless_traderules_sbe/OrderReduced.h"
 #include "org_limitless_traderules_sbe/OrderRemoved.h"
 #include "org_limitless_traderules_sbe/OrderReplaced.h"
+#include "org_limitless_traderules_sbe/OrderUpdate.h"
 #include "org_limitless_traderules_sbe/Position.h"
 #include "org_limitless_traderules_sbe/StartOfDay.h"
 #include "org_limitless_traderules_sbe/Trade.h"
 #include "org_limitless_traderules_sbe/TradeCancelled.h"
+#include "org_limitless_traderules_sbe/TradingPhase.h"
 
 namespace org::limitless::traderules {
 
@@ -38,6 +41,14 @@ struct ServiceSettings {
     std::vector<uint32_t> ownOrigins;
     /// Room for so many orders in the market at a time, and as many own ones.
     uint32_t maxOrders = 1'000'000;
+    /// How many orders all rules together may send in any one second.
+    int maxPerSecond = 100;
+    /// The largest value of all rules' orders in a day, in whole units of each currency.
+    int64_t maxDailyValue = 100'000'000;
+    /// For how many seconds after its trade the last price is used, at most a day.
+    int maxLastAge = 900;
+    /// For how many seconds after an instrument's latest order message its bid and ask are used, at most a day.
+    int maxQuoteAge = 900;
 };
 
 /// Runs rules on a stream of normalized messages (sbe-traderules.xml): keeps the instruments' order books and totals,
@@ -53,6 +64,7 @@ class RuleService {
     using OrderBook = orderbook::OrderBook<>;
     using Result = orderbook::Result;
     static constexpr int BOOK_BITS = measuresFrom(ORDERS), TOTAL_BITS = VWAP | VOLUME;
+    static constexpr int PHASE = 16;  // an input as in measure.h, but one that every instrument needs
     static constexpr size_t HEADER = sbe::MessageHeader::encodedLength();
 
     /// Without tick sizes, limits are not rounded, as when the gateways do it.
@@ -71,7 +83,13 @@ class RuleService {
         bool complete = false;                      // false from a reset until all is known again
         bool allBroken = false, ownBroken = false;  // a message did not fit the book, so it is wrong until the next reset
         bool totalsKnown = false;
+        int64_t lastTime = MISSING, quoteTime = MISSING;  // when the last price was set, and of the latest order message
+        bool quotesOld = false;                           // the bid and the ask were too old at the last event
+        bool trading = false;  // in continuous trading; false if the phase is unknown
+        bool due = false;      // the rules are to be evaluated, now or when trading starts
         int64_t last = MISSING, volume = 0, turnover = 0, position = MISSING;
+        std::vector<std::pair<uint64_t, int64_t>> open;  // what is left of the orders sent, by number, if a rule needs it
+        int64_t openOrders = 0;                          // the sum of it
         Values values;
         std::optional<OrderBook> all, own;
     };
@@ -101,6 +119,7 @@ class RuleService {
         void order(int rule, int instrument, bool buy, int64_t quantity, int64_t limit) {
             service->send(rule, instrument, buy, quantity, limit);
         }
+        bool allows(int instrument, int64_t quantity, int64_t limit, int64_t time) { return service->allows(instrument, quantity, limit, time); }
     };
 
     ServiceSettings settings;
@@ -116,14 +135,21 @@ class RuleService {
     std::unique_ptr<NativeBatched> code;
     Sender sender{this};
     std::unique_ptr<Engine<NativeBatched, Sender>> engine;
+    std::vector<std::pair<int64_t, int>> openings;  // of the day's windows, by instrument, in the order of time
+    size_t opened = 0;                              // how many of them have been
+    std::optional<SharedLimits> limits;
+    std::vector<size_t> currencyOf;  // a number for the currency of each instrument
     std::vector<char> orderBuffer;
     int64_t time = 0;
     uint64_t orderRef = 0;
-    int64_t refusedCount = 0, unknownCount = 0;
+    int64_t refusedCount = 0, unknownCount = 0, overRateCount = 0, overValueCount = 0;
 
 public:
     /// The safety limits and the output must outlive the service.
-    RuleService(ServiceSettings settings, Safety& safety, Output& output) : settings(std::move(settings)), safety(safety), output(output) {}
+    RuleService(ServiceSettings settings, Safety& safety, Output& output) : settings(std::move(settings)), safety(safety), output(output) {
+        for (int seconds : {this->settings.maxLastAge, this->settings.maxQuoteAge})
+            if (seconds < 1 || seconds > 86'400) throw std::invalid_argument("the age of a value");
+    }
     RuleService(const RuleService&) = delete;
     RuleService& operator=(const RuleService&) = delete;
 
@@ -131,14 +157,17 @@ public:
     void load(const std::string& text) {
         if (engine) throw std::logic_error("the rules are already loaded");
         std::map<std::string, int> byName;
-        std::vector<std::string> currencyOf;
+        std::vector<std::string> codes;
+        std::map<std::string, size_t> currencyNumbers;
+        currencyOf.clear();
         std::vector<const TickSizes*> tickSizes;
         for (auto& l : listings) {
             if (!byName.try_emplace(l.name, int(byName.size())).second) throw std::invalid_argument("two instruments are " + l.name);
-            currencyOf.push_back(l.currency);
+            codes.push_back(l.currency);
+            currencyOf.push_back(currencyNumbers.try_emplace(l.currency, currencyNumbers.size()).first->second);
             tickSizes.push_back(l.tickSizes ? &*l.tickSizes : nullptr);
         }
-        rules = readRules(text, byName, currencyOf);
+        rules = readRules(text, byName, codes);
         std::map<std::string, int> names;
         size_t longest = 0;
         for (auto& r : rules) {
@@ -163,7 +192,8 @@ public:
             numbers.put(listings[i].id, int(i));
             m.number = int(i);
             bool quotes = m.measures & BOOK_BITS, keepsOwn = settings.ownBooks || (quotes && settings.quotes == Orders::OWN);
-            m.needs = TRADES | (quotes || keepsOwn ? ORDERS : 0) | (m.measures & POSITION ? OWN_TRADES : 0);
+            m.needs = TRADES | PHASE | (quotes || keepsOwn ? ORDERS : 0) | (m.measures & POSITION ? OWN_TRADES : 0) |
+                      (m.measures & OPEN_ORDERS ? OWN_ORDERS : 0);
             if (quotes && settings.quotes == Orders::ALL) m.all.emplace(store(allOrders));
             if (keepsOwn) m.own.emplace(store(ownOrders));
             validate(m);
@@ -171,6 +201,7 @@ public:
         touched.clear();
         touched.reserve(markets.size());
         RuleLists lists = listsOf(rules, int(listings.size()));
+        limits.emplace(settings.maxPerSecond, settings.maxDailyValue, currencyNumbers.size());
         code = std::make_unique<NativeBatched>(rules, lists, 1);
         engine = std::make_unique<Engine<NativeBatched, Sender>>(rules, lists, *code, sender, &safety, tickSizes);
     }
@@ -181,6 +212,12 @@ public:
     /// The earlier orders whose rule or instrument is no longer there, so that they are counted for none.
     int64_t unknownOrders() const { return unknownCount; }
 
+    /// How many times an order was refused because all rules together had sent too many in a second.
+    int64_t overRate() const { return overRateCount; }
+
+    /// How many times an order was refused because the day's orders in its currency would have been worth too much.
+    int64_t overValue() const { return overValueCount; }
+
     /// The book of the firm's own orders in an instrument, or null if there is none. Not valid after an error.
     const OrderBook* ownBook(uint32_t instrumentId) const {
         const Market* m = find(instrumentId);
@@ -189,13 +226,16 @@ public:
 
     /// Takes one message with its header. One that cannot be used is counted and otherwise ignored, but the values that it
     /// should have changed are then missing until the next MarketReset, or DayTotals or Position.
+    /// After an order update that cannot be used, the order stays as open as it was.
     void onMessage(std::span<const char> message) {
         if (message.size() < HEADER) return void(refusedCount++);
         sbe::MessageHeader header(const_cast<char*>(message.data()), message.size());
         // An event may end with a message about an instrument that no rule uses.
         auto known = [&]<class Message>(Message m) {
-            size_t block = header.blockLength();
-            if (header.schemaId() != Message::sbeSchemaId() || block < Message::sbeBlockLength() || message.size() < HEADER + block)
+            size_t block = header.blockLength(), least = Message::sbeBlockLength();
+            if constexpr (std::is_same_v<Message, sbe::DayTotals>)
+                if (header.version() < 1) least = Message::lastTimeEncodingOffset();
+            if (header.schemaId() != Message::sbeSchemaId() || block < least || message.size() < HEADER + block)
                 return void(refusedCount++);
             m.wrapForDecode(const_cast<char*>(message.data()), HEADER, block, header.version(), message.size());
             if constexpr (std::is_same_v<Message, sbe::Currency> || std::is_same_v<Message, sbe::Instrument>) {
@@ -239,6 +279,10 @@ public:
                 return known(sbe::StartOfDay());
             case sbe::NewOrder::sbeTemplateId():
                 return known(sbe::NewOrder());
+            case sbe::TradingPhase::sbeTemplateId():
+                return known(sbe::TradingPhase());
+            case sbe::OrderUpdate::sbeTemplateId():
+                return known(sbe::OrderUpdate());
             case sbe::Currency::sbeTemplateId():
                 return known(sbe::Currency());
             case sbe::Instrument::sbeTemplateId():
@@ -295,6 +339,8 @@ private:
         if (std::is_same_v<Message, sbe::Trade> || std::is_same_v<Message, sbe::TradeCancelled>) return TRADES | OWN_TRADES;
         if (std::is_same_v<Message, sbe::DayTotals>) return TRADES;
         if (std::is_same_v<Message, sbe::Position>) return OWN_TRADES;
+        if (std::is_same_v<Message, sbe::OrderUpdate>) return OWN_ORDERS;
+        if (std::is_same_v<Message, sbe::TradingPhase>) return PHASE;
         if (std::is_same_v<Message, sbe::MarketReset> || std::is_same_v<Message, sbe::MarketComplete>) return TRADES | ORDERS | OWN_TRADES;
         return ORDERS;
     }
@@ -310,6 +356,7 @@ private:
         if (!m || !(m->needs & inputs)) return nullptr;
         if (!m->changed) touched.push_back(m);
         m->changed |= m->needs & inputs;
+        if (inputs & ORDERS) m->quoteTime = time;
         return m;
     }
 
@@ -383,7 +430,10 @@ private:
             m.position = MISSING;
             return;
         }
-        if (last) m.last = price;
+        if (last) {
+            m.last = price;
+            m.lastTime = time;
+        }
         if (counts && m.totalsKnown && (m.measures & TOTAL_BITS)) {
             int64_t amount;
             bool overflow = __builtin_mul_overflow(price, quantity, &amount) || amount == MISSING;
@@ -402,6 +452,8 @@ private:
     void apply(Market& m, sbe::DayTotals& t) {
         static_assert(sbe::DayTotals::lastNullValue() == MISSING);
         m.last = t.last() == MISSING || real(t.last()) ? t.last() : refuse();
+        static_assert(sbe::DayTotals::lastTimeNullValue() == MISSING);  // the earliest time there is
+        m.lastTime = t.lastTime();
         m.volume = t.volume();
         m.turnover = t.turnover();
         m.totalsKnown = real(m.volume) && m.volume >= 0 && m.turnover != MISSING;
@@ -416,9 +468,39 @@ private:
         validate(m);
     }
 
+    /// When trading starts the rules are evaluated, whether or not a value has changed.
+    void apply(Market& m, sbe::TradingPhase& p) {
+        uint8_t phase = p.phaseRaw();
+        if (phase > sbe::Phase::HALTED) refusedCount++;
+        bool trading = phase == sbe::Phase::CONTINUOUS;
+        if (trading && !m.trading) m.due = true;
+        m.trading = trading;
+    }
+
+    /// An order that is no longer open, or had less left already, is one whose earlier update has come back.
+    void apply(Market& m, sbe::OrderUpdate& u) {
+        uint64_t ref = u.orderRef();
+        int64_t quantity = u.openQuantity();
+        if (quantity < 0 || ref > orderRef) return void(refusedCount++);
+        auto order = std::lower_bound(m.open.begin(), m.open.end(), ref, [](auto& o, uint64_t r) { return o.first < r; });
+        if (order == m.open.end() || order->first != ref || quantity >= order->second) return;
+        m.openOrders -= order->second - quantity;
+        order->second = quantity;
+        if (quantity == 0) m.open.erase(order);
+    }
+
+    /// Counts an order that was sent, if a rule needs to know what is open. The numbers only go up, so they stay sorted.
+    static void addOpen(Market& m, uint64_t ref, int64_t quantity) {
+        if (!(m.needs & OWN_ORDERS)) return;
+        m.open.emplace_back(ref, quantity);
+        m.openOrders += quantity;
+    }
+
+    /// Forgets the market. The service's own orders are still open.
     static void clear(Market& m, bool complete) {
         m.complete = m.totalsKnown = complete;
-        m.last = MISSING;
+        m.trading = m.due = false;
+        m.last = m.lastTime = m.quoteTime = MISSING;
         m.volume = m.turnover = 0;
         m.allBroken = m.ownBroken = false;
         for (auto* book : {&m.all, &m.own})
@@ -430,28 +512,36 @@ private:
         std::chrono::year_month_day day{std::chrono::year(s.year()), std::chrono::month(s.month()), std::chrono::day(s.day())};
         if (!day.ok()) return void(refusedCount++);
         engine->startDay(s.year(), s.month(), s.day());
+        limits->startDay();
+        openings = engine->openings();
+        opened = 0;
         orderRef = 0;
         touched.clear();
         for (auto& m : markets) {
             if (!m) continue;
             m->changed = 0;
             clear(*m, true);
+            m->open.clear();
+            m->openOrders = 0;
             calculate(*m, TRADES | ORDERS | OWN_TRADES);
         }
     }
 
     // The rules.
 
+    /// Whether something from a time is too old to be used in this event. The times are as they came, so they may be anything.
+    bool old(int64_t since, int maxSeconds) const { return since < __int128(time) - maxSeconds * int64_t(1'000'000'000); }
+
     /// Updates the values of what has changed, and returns whether any that a rule uses did.
-    static bool calculate(Market& m, int inputs) {
+    bool calculate(Market& m, int inputs) const {
         int changed = 0;
         auto set = [&](int64_t& value, int64_t now, int bit) {
             if (value != now) changed |= bit;
             value = now;
         };
+        // The safety limits need the last price whatever the rules use. It may have become too old with any event.
+        set(m.values.last, m.complete && !old(m.lastTime, settings.maxLastAge) ? m.last : MISSING, LAST);
         if (inputs & TRADES) {
-            // The safety limits need the last price whatever the rules use.
-            set(m.values.last, m.complete ? m.last : MISSING, LAST);
             if (m.measures & TOTAL_BITS) {
                 bool known = m.complete && m.totalsKnown;
                 set(m.values.volume, known ? m.volume : MISSING, VOLUME);
@@ -459,16 +549,21 @@ private:
             }
         }
         if (inputs & OWN_TRADES) set(m.values.position, m.complete ? m.position : MISSING, POSITION);
+        // Not only after an update, as the rules may have sent an order in the instrument's last event.
+        if (m.needs & OWN_ORDERS) set(m.values.openOrders, m.openOrders, OPEN_ORDERS);
         return changed & m.measures;
     }
     static int64_t floorDivide(int64_t a, int64_t b) { return a / b - (a % b < 0); }
 
     /// As calculate(), for the book. Most changes are behind the best prices, and then there is nothing to do.
-    static bool quote(Market& m) {
+    bool quote(Market& m, int inputs) const {
+        if (!(m.measures & BOOK_BITS)) return false;
         OrderBook& book = m.all ? *m.all : *m.own;
-        if (!(m.measures & BOOK_BITS) || book.endOfEvent() > 0) return false;
-        auto* bestBid = book.best(orderbook::Side::BID);
-        auto* bestAsk = book.best(orderbook::Side::ASK);
+        bool bestChanged = (inputs & ORDERS) && book.endOfEvent() == 0, tooOld = old(m.quoteTime, settings.maxQuoteAge);
+        if (!bestChanged && tooOld == m.quotesOld) return false;
+        m.quotesOld = tooOld;
+        auto* bestBid = tooOld ? nullptr : book.best(orderbook::Side::BID);
+        auto* bestAsk = tooOld ? nullptr : book.best(orderbook::Side::ASK);
         int64_t bid = bestBid ? bestBid->price : MISSING, ask = bestAsk ? bestAsk->price : MISSING;
         int64_t spread = bestBid && bestAsk ? ask - bid : MISSING;
         Values& v = m.values;
@@ -479,7 +574,19 @@ private:
         return changed & m.measures;
     }
 
+    /// The rules of an instrument are evaluated when a window opens, as they may be true already. There is no clock, so that
+    /// is at the first event from then on, of any instrument.
+    void openWindows() {
+        for (; opened < openings.size() && openings[opened].first <= time; opened++) {
+            Market& m = *markets[size_t(openings[opened].second)];
+            if (!m.changed) touched.push_back(&m);
+            m.changed |= PHASE;
+            m.due = true;
+        }
+    }
+
     void endOfEvent() {
+        openWindows();
         size_t done = 0;
         try {
             while (done < touched.size()) {
@@ -487,8 +594,11 @@ private:
                 int inputs = m.changed;
                 m.changed = 0;
                 bool changed = calculate(m, inputs);
-                if (inputs & ORDERS) changed |= quote(m);
-                if (changed) engine->onUpdate(time, m.number, m.values);
+                changed |= quote(m, inputs);
+                m.due |= changed;
+                if (!m.due || !m.trading) continue;
+                m.due = false;
+                engine->onUpdate(time, m.number, m.values);
             }
             touched.clear();
         } catch (...) {
@@ -498,11 +608,20 @@ private:
         }
     }
 
+    bool allows(int instrument, int64_t quantity, int64_t limit, int64_t time) {
+        if (!limits->allowsValue(currencyOf[size_t(instrument)], quantity, limit)) return overValueCount++, false;
+        if (!limits->allowsTime(time)) return overRateCount++, false;
+        return true;
+    }
+
+    /// The order is open and counted from here on, also if it cannot be written, as it may have got through.
     void send(int rule, int instrument, bool buy, int64_t quantity, int64_t limit) {
+        addOpen(*markets[size_t(instrument)], ++orderRef, quantity);
+        limits->sent(currencyOf[size_t(instrument)], quantity, limit, time);
         sbe::NewOrder order;
         order.wrapAndApplyHeader(orderBuffer.data(), 0, orderBuffer.size())
             .time(time)
-            .orderRef(++orderRef)
+            .orderRef(orderRef)
             .limitPrice(limit)
             .quantity(quantity)
             .instrumentId(listings[size_t(instrument)].id)
@@ -518,7 +637,19 @@ private:
         size_t at = o.sbePosition() + sbe::NewOrder::ruleHeaderLength();
         if (at > end || at + o.ruleLength() > end) return void(refusedCount++);
         orderRef = o.orderRef();
-        int instrument = numbers.find(o.instrumentId());
+        // It may be an instrument that no rule uses any more.
+        uint32_t id = o.instrumentId();
+        auto listing = std::find_if(listings.begin(), listings.end(), [&](auto& l) { return l.id == id; });
+        if (listing == listings.end()) return void(unknownCount++);
+        int instrument = int(listing - listings.begin());
+        // It is open, and counts in the shared limits, whether or not its rule is still there.
+        int64_t quantity = o.quantity(), limit = o.limitPrice();
+        if (quantity > 0 && real(quantity) && limit > 0 && real(limit)) {
+            if (auto& m = markets[size_t(instrument)]) addOpen(*m, orderRef, quantity);
+            limits->sent(currencyOf[size_t(instrument)], quantity, limit, o.time());
+        } else {
+            refusedCount++;
+        }
         std::string name = o.getRuleAsString();
         for (size_t r = 0; r < rules.size(); r++) {
             auto& own = rules[r].instruments;

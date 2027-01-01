@@ -16,7 +16,8 @@ namespace org::limitless::traderules {
 namespace {
 
 constexpr int MATCHES = 64;
-const char* const FIELDS[] = {"$last", "$bid", "$ask", "$spread", "$position", "$vwap", "$volume"};
+static_assert(sizeof(Values) <= MATCHES);
+const char* const FIELDS[] = {"$last", "$bid", "$ask", "$spread", "$position", "$vwap", "$volume", "$openOrders"};
 
 /// The code of one rule. With shared numbers they are loaded from $n, otherwise they are constants.
 struct Generator {

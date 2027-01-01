@@ -4,11 +4,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.agrona.DirectBuffer;
 import org.agrona.collections.Int2IntHashMap;
+import org.agrona.collections.Long2LongHashMap;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.limitless.orderbook.Level;
 import org.limitless.orderbook.OrderBook;
@@ -38,15 +40,23 @@ public final class RuleService {
      * @param ownBooks whether to keep the books of the firm's own orders also if no rule needs them, for ownBook()
      * @param ownOrigins the desks or systems whose orders and trades are the firm's own here
      * @param maxOrders room for so many orders in the market at a time, and as many own ones
+     * @param maxPerSecond how many orders all rules together may send in any one second
+     * @param maxDailyValue the largest value of all rules' orders in a day, in whole units of each currency
+     * @param maxLastAge for how many seconds after its trade the last price is used, at most a day
+     * @param maxQuoteAge for how many seconds after an instrument's latest order message its bid and ask are used, at most a day
      */
-    public record Settings(Orders quotes, boolean ownBooks, int[] ownOrigins, int maxOrders) { }
+    public record Settings(Orders quotes, boolean ownBooks, int[] ownOrigins, int maxOrders, int maxPerSecond, long maxDailyValue,
+                           int maxLastAge, int maxQuoteAge) { }
 
-    private static final int TRADES = 1, ORDERS = 2, OWN_TRADES = 4;  // what an event has changed, or a rule needs
+    private static final int TRADES = 1, ORDERS = 2, OWN_TRADES = 4, OWN_ORDERS = 8, PHASE = 16;  // what an event has changed, or a rule needs
     private static final int BOOK_BITS = Measure.bits(Measure.Input.ORDERS), TOTAL_BITS = Measure.VWAP.bit() | Measure.VOLUME.bit();
     private static final int UNUSED = -1;
 
     /** Without tick sizes, limits are not rounded, as when the gateways do it. */
     private record Listing(long id, String name, String currency, TickSizes tickSizes) { }
+
+    /** A time when a window of an instrument's rules opens. */
+    private record Opening(long time, int instrument) { }
 
     /** What is known of one instrument that rules use. */
     private static final class Market {
@@ -57,12 +67,19 @@ public final class RuleService {
         boolean allBroken, ownBroken;  // a message did not fit the book, so it is wrong until the next reset
         boolean totalsKnown;
         long last = Values.MISSING, volume, turnover, position = Values.MISSING;
+        Long2LongHashMap open;  // what is left of the orders sent, by number; or null if no rule needs it
+        long openOrders;        // the sum of it
         int changed;        // by input, in this event
+        long lastTime = Values.MISSING, quoteTime = Values.MISSING;  // when the last price was set, and of the latest order message
+        boolean quotesOld;  // the bid and the ask were too old at the last event
+        boolean trading;    // in continuous trading; false if the phase is unknown
+        boolean due;        // the rules are to be evaluated, now or when trading starts
         final Values values = new Values();
     }
 
     private final Settings settings;
     private final Safety safety;
+    private final long maxLastAge, maxQuoteAge;  // in nanoseconds
     private final Output output;
     private final Map<Integer, String> currencies = new HashMap<>();
     private final List<Listing> listings = new ArrayList<>();
@@ -73,8 +90,12 @@ public final class RuleService {
     private List<Rule> rules;
     private byte[][] names;
     private RuleRunner engine;
+    private Opening[] openings = {};  // of the day, in the order of time
+    private int opened;               // how many of them have been
+    private SharedLimits limits;
+    private int[] currencyOf;  // a number for the currency of each instrument
     private long time, orderRef;
-    private long refused, unknownOrders;
+    private long refused, unknownOrders, overRate, overValue;
 
     private final MessageHeaderDecoder header = new MessageHeaderDecoder();
     private final OrderAddedDecoder added = new OrderAddedDecoder();
@@ -87,6 +108,8 @@ public final class RuleService {
     private final MarketResetDecoder reset = new MarketResetDecoder();
     private final MarketCompleteDecoder complete = new MarketCompleteDecoder();
     private final DayTotalsDecoder totals = new DayTotalsDecoder();
+    private final TradingPhaseDecoder phase = new TradingPhaseDecoder();
+    private final OrderUpdateDecoder update = new OrderUpdateDecoder();
     private final Level level = new Level();
     private final MessageHeaderEncoder orderHeader = new MessageHeaderEncoder();
     private final NewOrderEncoder order = new NewOrderEncoder();
@@ -94,8 +117,15 @@ public final class RuleService {
 
     public RuleService(Settings settings, Safety safety, Output output) {
         this.settings = settings;
+        maxLastAge = nanos(settings.maxLastAge);
+        maxQuoteAge = nanos(settings.maxQuoteAge);
         this.safety = java.util.Objects.requireNonNull(safety);
         this.output = output;
+    }
+
+    private static long nanos(int seconds) {
+        if (seconds < 1 || seconds > 86_400) throw new IllegalArgumentException("the age of a value");
+        return seconds * 1_000_000_000L;
     }
 
     /** Reads the rules and compiles them, which is slow. Call it once, after the instruments' messages. */
@@ -126,12 +156,19 @@ public final class RuleService {
             numbers.put((int) listings.get(i).id, i);
             m.values.instrument = i;
             boolean quotes = (m.measures & BOOK_BITS) != 0, ownOrders = settings.ownBooks || quotes && settings.quotes == Orders.OWN;
-            m.needs = TRADES | (quotes || ownOrders ? ORDERS : 0) | ((m.measures & Measure.POSITION.bit()) != 0 ? OWN_TRADES : 0);
+            m.needs = TRADES | PHASE | (quotes || ownOrders ? ORDERS : 0) | ((m.measures & Measure.POSITION.bit()) != 0 ? OWN_TRADES : 0);
+            if ((m.measures & Measure.OPEN_ORDERS.bit()) != 0) {
+                m.needs |= OWN_ORDERS;
+                m.open = new Long2LongHashMap(0);
+            }
             if (quotes && settings.quotes == Orders.ALL) m.all = new OrderBook(all = all != null ? all : new OrderStore(settings.maxOrders));
             if (ownOrders) m.own = new OrderBook(own = own != null ? own : new OrderStore(settings.maxOrders));
             validate(m);
         }
-        engine = new BatchEngine(rules, count, 1, this::send, new Values[0], safety, listings.stream().map(Listing::tickSizes).toArray(TickSizes[]::new));
+        var codes = listings.stream().map(Listing::currency).distinct().toList();
+        currencyOf = listings.stream().mapToInt(l -> codes.indexOf(l.currency)).toArray();
+        limits = new SharedLimits(settings.maxPerSecond, settings.maxDailyValue, codes.size());
+        engine = new BatchEngine(rules, count, 1, new Sender(), new Values[0], safety, listings.stream().map(Listing::tickSizes).toArray(TickSizes[]::new));
     }
 
     /** The messages that could not be used, because they are damaged, unknown or impossible. */
@@ -139,6 +176,12 @@ public final class RuleService {
 
     /** The earlier orders whose rule or instrument is no longer there, so that they are counted for none. */
     public long unknownOrders() { return unknownOrders; }
+
+    /** How many times an order was refused because all rules together had sent too many in a second. */
+    public long overRate() { return overRate; }
+
+    /** How many times an order was refused because the day's orders in its currency would have been worth too much. */
+    public long overValue() { return overValue; }
 
     /** The book of the firm's own orders in an instrument, or null if there is none. Not valid after an error. */
     public OrderBook ownBook(int instrumentId) {
@@ -149,6 +192,7 @@ public final class RuleService {
     /**
      * Takes one message with its header. One that cannot be used is counted and otherwise ignored, but the values that it
      * should have changed are then missing until the next MarketReset, or DayTotals or Position.
+     * After an order update that cannot be used, the order stays as open as it was.
      */
     public void onMessage(DirectBuffer buffer, int offset, int length) {
         if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
@@ -158,7 +202,7 @@ public final class RuleService {
         header.wrap(buffer, offset);
         int block = header.blockLength(), version = header.version(), at = offset + MessageHeaderDecoder.ENCODED_LENGTH;
         int template = header.templateId();
-        if (header.schemaId() != MessageHeaderDecoder.SCHEMA_ID || block < blockLength(template) || length < MessageHeaderDecoder.ENCODED_LENGTH + block) {
+        if (header.schemaId() != MessageHeaderDecoder.SCHEMA_ID || block < blockLength(template, version) || length < MessageHeaderDecoder.ENCODED_LENGTH + block) {
             refused++;
             return;
         }
@@ -243,6 +287,18 @@ public final class RuleService {
                 if (m != null) total(m);
                 end = totals.flags().endOfEvent();
             }
+            case TradingPhaseDecoder.TEMPLATE_ID -> {
+                phase.wrap(buffer, at, block, version);
+                Market m = begin(phase.time(), phase.instrumentId(), PHASE);
+                if (m != null) changePhase(m, phase.phaseRaw());
+                end = phase.flags().endOfEvent();
+            }
+            case OrderUpdateDecoder.TEMPLATE_ID -> {
+                update.wrap(buffer, at, block, version);
+                Market m = begin(update.time(), update.instrumentId(), OWN_ORDERS);
+                if (m != null) reduceOpen(m, update.orderRef(), update.openQuantity());
+                end = update.flags().endOfEvent();
+            }
             case StartOfDayDecoder.TEMPLATE_ID -> {
                 startDay(buffer, offset);
                 return;
@@ -260,7 +316,7 @@ public final class RuleService {
     }
 
     /** The least that a message must have, or more than any has if it is unknown. */
-    private static int blockLength(int template) {
+    private static int blockLength(int template, int version) {
         return switch (template) {
             case CurrencyDecoder.TEMPLATE_ID -> CurrencyDecoder.BLOCK_LENGTH;
             case InstrumentDecoder.TEMPLATE_ID -> InstrumentDecoder.BLOCK_LENGTH;
@@ -274,8 +330,10 @@ public final class RuleService {
             case PositionDecoder.TEMPLATE_ID -> PositionDecoder.BLOCK_LENGTH;
             case MarketResetDecoder.TEMPLATE_ID -> MarketResetDecoder.BLOCK_LENGTH;
             case MarketCompleteDecoder.TEMPLATE_ID -> MarketCompleteDecoder.BLOCK_LENGTH;
-            case DayTotalsDecoder.TEMPLATE_ID -> DayTotalsDecoder.BLOCK_LENGTH;
+            case DayTotalsDecoder.TEMPLATE_ID -> version < 1 ? DayTotalsDecoder.lastTimeEncodingOffset() : DayTotalsDecoder.BLOCK_LENGTH;
             case NewOrderDecoder.TEMPLATE_ID -> NewOrderDecoder.BLOCK_LENGTH;
+            case OrderUpdateDecoder.TEMPLATE_ID -> OrderUpdateDecoder.BLOCK_LENGTH;
+            case TradingPhaseDecoder.TEMPLATE_ID -> TradingPhaseDecoder.BLOCK_LENGTH;
             default -> Integer.MAX_VALUE;
         };
     }
@@ -335,6 +393,7 @@ public final class RuleService {
         if (m == null || (m.needs & inputs) == 0) return null;
         if (m.changed == 0) touched[touchedCount++] = m.values.instrument;
         m.changed |= m.needs & inputs;
+        if ((inputs & ORDERS) != 0) m.quoteTime = time;
         return m;
     }
 
@@ -395,7 +454,10 @@ public final class RuleService {
             m.position = Values.MISSING;
             return;
         }
-        if (last) m.last = price;
+        if (last) {
+            m.last = price;
+            m.lastTime = time;
+        }
         if (counts && m.totalsKnown && (m.measures & TOTAL_BITS) != 0) {
             try {
                 m.turnover = Math.addExact(m.turnover, sign * Math.multiplyExact(price, quantity));
@@ -416,15 +478,46 @@ public final class RuleService {
     private void total(Market m) {
         long last = totals.last(), volume = totals.volume(), turnover = totals.turnover();
         m.last = last == DayTotalsDecoder.lastNullValue() || real(last) ? last : refuse();
+        m.lastTime = totals.lastTime();  // null is the earliest time there is
         m.totalsKnown = real(volume) && volume >= 0 && turnover != Long.MIN_VALUE;
         if (!m.totalsKnown) refused++;
         m.volume = volume;
         m.turnover = turnover;
     }
 
+    /** When trading starts the rules are evaluated, whether or not a value has changed. */
+    private void changePhase(Market m, short phase) {
+        if (phase > Phase.HALTED.value()) refused++;
+        boolean trading = phase == Phase.CONTINUOUS.value();
+        if (trading && !m.trading) m.due = true;
+        m.trading = trading;
+    }
+
+    /** Counts an order that was sent, if a rule needs to know what is open. */
+    private static void addOpen(Market m, long ref, long quantity) {
+        if (m.open == null) return;
+        m.open.put(ref, quantity);
+        m.openOrders += quantity;
+    }
+
+    /** An order that is no longer open, or had less left already, is one whose earlier update has come back. */
+    private void reduceOpen(Market m, long ref, long quantity) {
+        if (quantity < 0 || Long.compareUnsigned(ref, orderRef) > 0) {
+            refused++;
+            return;
+        }
+        long before = m.open.get(ref);
+        if (quantity >= before) return;
+        if (quantity == 0) m.open.remove(ref);
+        else m.open.put(ref, quantity);
+        m.openOrders -= before - quantity;
+    }
+
+    /** Forgets the market. The service's own orders are still open. */
     private static void clear(Market m, boolean complete) {
         m.complete = m.totalsKnown = complete;
-        m.last = Values.MISSING;
+        m.trading = m.due = false;
+        m.last = m.lastTime = m.quoteTime = Values.MISSING;
         m.volume = m.turnover = 0;
         m.allBroken = m.ownBroken = false;
         for (var book : new OrderBook[] {m.all, m.own})
@@ -442,27 +535,37 @@ public final class RuleService {
             return;
         }
         engine.startDay(day);
+        limits.startDay();
+        openings = rules.stream().flatMap(r -> {
+            long from = Engine.nanos(day.atTime(r.from()).atZone(r.zone()));
+            return Arrays.stream(r.instruments()).mapToObj(i -> new Opening(from, i));
+        }).distinct().sorted(Comparator.comparingLong(Opening::time).thenComparingInt(Opening::instrument)).toArray(Opening[]::new);
+        opened = 0;
         orderRef = 0;
         touchedCount = 0;
         for (Market m : markets) {
             if (m == null) continue;
             m.changed = 0;
             clear(m, true);
+            if (m.open != null) m.open.clear();
+            m.openOrders = 0;
             calculate(m, TRADES | ORDERS | OWN_TRADES);
         }
     }
 
     // The rules.
 
+    /** Whether something from a time is too old to be used in this event. */
+    private boolean old(long since, long maxAge) { return since < time - maxAge; }
+
     /** Updates the values of what has changed, and returns whether any that a rule uses did. */
-    private static boolean calculate(Market m, int inputs) {
+    private boolean calculate(Market m, int inputs) {
         Values v = m.values;
-        boolean changed = false;
+        // The safety limits need the last price whatever the rules use. It may have become too old with any event.
+        long last = m.complete && !old(m.lastTime, maxLastAge) ? m.last : Values.MISSING;
+        boolean changed = v.last != last && (m.measures & Measure.LAST.bit()) != 0;
+        v.last = last;
         if ((inputs & TRADES) != 0) {
-            // The safety limits need the last price whatever the rules use.
-            long last = m.complete ? m.last : Values.MISSING;
-            changed = v.last != last && (m.measures & Measure.LAST.bit()) != 0;
-            v.last = last;
             if ((m.measures & TOTAL_BITS) != 0) {
                 boolean known = m.complete && m.totalsKnown;
                 long volume = known ? m.volume : Values.MISSING;
@@ -480,16 +583,24 @@ public final class RuleService {
             changed |= v.position != position && (m.measures & Measure.POSITION.bit()) != 0;
             v.position = position;
         }
+        // Not only after an update, as the rules may have sent an order in the instrument's last event.
+        if (m.open != null) {
+            changed |= v.openOrders != m.openOrders;
+            v.openOrders = m.openOrders;
+        }
         return changed;
     }
 
     /** As calculate(), for the book. Most changes are behind the best prices, and then there is nothing to do. */
-    private boolean quote(Market m) {
+    private boolean quote(Market m, int inputs) {
+        if ((m.measures & BOOK_BITS) == 0) return false;
         OrderBook book = m.all != null ? m.all : m.own;
-        if ((m.measures & BOOK_BITS) == 0 || book.endOfEvent() > 0) return false;
+        boolean bestChanged = (inputs & ORDERS) != 0 && book.endOfEvent() == 0, old = old(m.quoteTime, maxQuoteAge);
+        if (!bestChanged && old == m.quotesOld) return false;
+        m.quotesOld = old;
         Values v = m.values;
-        long bid = book.best(org.limitless.orderbook.Side.BID, level) ? level.price() : Values.MISSING;
-        long ask = book.best(org.limitless.orderbook.Side.ASK, level) ? level.price() : Values.MISSING;
+        long bid = !old && book.best(org.limitless.orderbook.Side.BID, level) ? level.price() : Values.MISSING;
+        long ask = !old && book.best(org.limitless.orderbook.Side.ASK, level) ? level.price() : Values.MISSING;
         boolean bidChanged = v.bid != bid, askChanged = v.ask != ask;
         if (!bidChanged && !askChanged) return false;
         v.bid = bid;
@@ -501,7 +612,21 @@ public final class RuleService {
                 || spreadChanged && (m.measures & Measure.SPREAD.bit()) != 0;
     }
 
+    /**
+     * The rules of an instrument are evaluated when a window opens, as they may be true already. There is no clock, so that
+     * is at the first event from then on, of any instrument.
+     */
+    private void openWindows() {
+        for (; opened < openings.length && openings[opened].time <= time; opened++) {
+            Market m = markets[openings[opened].instrument];
+            if (m.changed == 0) touched[touchedCount++] = m.values.instrument;
+            m.changed |= PHASE;
+            m.due = true;
+        }
+    }
+
     private void endOfEvent() {
+        openWindows();
         int count = touchedCount, done = 0;
         try {
             while (done < count) {
@@ -509,8 +634,11 @@ public final class RuleService {
                 int inputs = m.changed;
                 m.changed = 0;
                 boolean changed = calculate(m, inputs);
-                if ((inputs & ORDERS) != 0) changed |= quote(m);
-                if (changed) engine.onUpdate(time, m.values);
+                changed |= quote(m, inputs);
+                m.due |= changed;
+                if (!m.due || !m.trading) continue;
+                m.due = false;
+                engine.onUpdate(time, m.values);
             }
         } finally {
             // If an order could not be written, the instruments that are left wait for the end of the next event.
@@ -519,8 +647,23 @@ public final class RuleService {
         }
     }
 
+    /** What the engine sends to. */
+    private final class Sender implements Engine.OrderSink {
+        @Override public void order(int rule, int instrument, boolean buy, long quantity, long limit) { send(rule, instrument, buy, quantity, limit); }
+
+        @Override public boolean allows(int instrument, long quantity, long limit, long time) {
+            if (!limits.allowsValue(currencyOf[instrument], quantity, limit)) overValue++;
+            else if (!limits.allowsTime(time)) overRate++;
+            else return true;
+            return false;
+        }
+    }
+
+    /** The order is open and counted from here on, also if it cannot be written, as it may have got through. */
     private void send(int rule, int instrument, boolean buy, long quantity, long limit) {
-        order.wrapAndApplyHeader(orderBuffer, 0, orderHeader).time(time).orderRef(++orderRef).limitPrice(limit).quantity(quantity)
+        addOpen(markets[instrument], ++orderRef, quantity);
+        limits.sent(currencyOf[instrument], quantity, limit, time);
+        order.wrapAndApplyHeader(orderBuffer, 0, orderHeader).time(time).orderRef(orderRef).limitPrice(limit).quantity(quantity)
                 .instrumentId(listings.get(instrument).id).side(buy ? Side.BUY : Side.SELL).putRule(names[rule], 0, names[rule].length);
         output.onOrder(orderBuffer, 0, MessageHeaderEncoder.ENCODED_LENGTH + order.encodedLength());
     }
@@ -538,12 +681,26 @@ public final class RuleService {
         }
         orderRef = o.orderRef();
         long time = o.time();
-        int instrument = numbers.get((int) o.instrumentId());
+        int instrument = 0;  // which may be one that no rule uses any more
+        while (instrument < listings.size() && listings.get(instrument).id != o.instrumentId()) instrument++;
+        if (instrument == listings.size()) {
+            unknownOrders++;
+            return;
+        }
+        // It is open, and counts in the shared limits, whether or not its rule is still there.
+        long quantity = o.quantity(), limit = o.limitPrice();
+        if (quantity > 0 && real(quantity) && limit > 0 && real(limit)) {
+            if (markets[instrument] != null) addOpen(markets[instrument], orderRef, quantity);
+            limits.sent(currencyOf[instrument], quantity, limit, time);
+        } else {
+            refused++;
+        }
+        int listing = instrument;
         byte[] name = new byte[o.ruleLength()];
         o.getRule(name, 0, name.length);
         for (int r = 0; r < names.length; r++) {
-            if (!Arrays.equals(names[r], name) || instrument == UNUSED || Arrays.stream(rules.get(r).instruments()).noneMatch(i -> i == instrument)) continue;
-            engine.sent(r, instrument, time);
+            if (!Arrays.equals(names[r], name) || Arrays.stream(rules.get(r).instruments()).noneMatch(i -> i == listing)) continue;
+            engine.sent(r, listing, time);
             return;
         }
         unknownOrders++;

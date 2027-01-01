@@ -13,10 +13,11 @@ enum Measure {
     SPREAD(true, Input.ORDERS),
     POSITION(false, Input.OWN_TRADES),
     VWAP(true, Input.TRADES),
-    VOLUME(false, Input.TRADES);
+    VOLUME(false, Input.TRADES),
+    OPEN_ORDERS(false, Input.OWN_ORDERS);
 
     /** What a measure is calculated from. The rule service ignores what no rule needs. */
-    enum Input { TRADES, ORDERS, OWN_TRADES }
+    enum Input { TRADES, ORDERS, OWN_TRADES, OWN_ORDERS }
 
     /** A price, or else a number of shares. */
     final boolean price;

@@ -9,6 +9,9 @@ import java.util.List;
 public final class Engine implements RuleRunner {
     public interface OrderSink {
         void order(int rule, int instrument, boolean buy, long quantity, long limit);
+
+        /** Whether an order may be sent, for limits that the rules share. If not, it does not count as sent. */
+        default boolean allows(int instrument, long quantity, long limit, long time) { return true; }
     }
 
     static final class Active {
@@ -49,6 +52,7 @@ public final class Engine implements RuleRunner {
         void send(long time, Values t, long limit, Safety safety, OrderSink sink) {
             if (tickSizes != null) limit = tickSizes.round(limit, buy);
             if (safety != null && !safety.allows(quantity, limit, t)) return;
+            if (!sink.allows(t.instrument, quantity, limit, time)) return;
             sent(time);
             sink.order(id, t.instrument, buy, quantity, limit);
         }

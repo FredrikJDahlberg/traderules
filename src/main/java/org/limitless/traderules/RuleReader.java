@@ -146,7 +146,11 @@ public final class RuleReader {
 
     private Typed level(TradeRulesPerfParser.LevelContext c) {
         String f = c.field().stop.getText();
-        int field = f.equals("price") ? 0 : List.of(Values.FIELDS).indexOf(f);
+        int field = switch (f) {
+            case "price" -> Measure.LAST.ordinal();
+            case "orders" -> Measure.OPEN_ORDERS.ordinal();
+            default -> List.of(Values.FIELDS).indexOf(f);
+        };
         Unit unit = Measure.values()[field].price ? Unit.PRICE : Unit.SHARES;
         long factor = Rule.SCALE;
         if (c.number() != null) {
