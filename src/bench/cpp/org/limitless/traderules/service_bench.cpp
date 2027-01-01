@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstring>
 
 #include "org/limitless/traderules/bench.h"

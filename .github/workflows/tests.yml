@@ -26,11 +26,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      # A private repository, which the builds expect in a folder beside this one.
+      # The builds expect it in a folder beside this one.
       - uses: actions/checkout@v7
         with:
           repository: FredrikJDahlberg/orderbook
-          ssh-key: ${{ secrets.ORDERBOOK_KEY }}  # a read-only deploy key of that repository
           path: orderbook
       - run: mv orderbook ..
       - uses: actions/setup-java@v6
