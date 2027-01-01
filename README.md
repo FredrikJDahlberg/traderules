@@ -1,8 +1,60 @@
 <img src="assets/logo.svg" alt="traderules logo" width="120">
 
-# traderules performance test
+# traderules
 
-Measures how fast trader rules can be evaluated per market data update. The language is described in the [design](docs/design.md), and the measurements are in the [performance results](docs/performance-results.md). The grammar here (`src/main/antlr/TradeRulesPerf.g4`) is its small performance test grammar.
+[![Tests](https://github.com/FredrikJDahlberg/traderules/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/FredrikJDahlberg/traderules/actions/workflows/tests.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+
+A small language in which traders write their own rules, and a measurement of what it costs to run them instead of handwritten code. The rules are compiled to Java or C++.
+
+```text
+rule "buy the dip" {
+    market:      XSTO;
+    instruments: ERICB, VOLVB;
+    window:      09:00 .. 17:25;
+    when:        last price < 0.5 % below today.vwap and open orders = 0 shares;
+    then:        buy { quantity: 500 shares, limit: last price };
+    daily:       3, 10 minutes apart;
+}
+```
+
+Between 09:00 and 17:25 in Stockholm, this buys 500 shares when the last price is more than 0.5 % below the day's VWAP and nothing that the rules have sent in the share is still open. It does so at most three times a day in each of the two shares, at least 10 minutes apart.
+
+**This is a prototype.** It has not been used in live trading and comes without any warranty. The [safety limits](#safety-limits) do not replace a firm's own pre-trade checks.
+
+## What it costs
+
+With 10,000 varied rules on one instrument, on an Apple M1 Pro, per market data update:
+
+| µs | p50 | p99 | p99.9 |
+| --- | ---: | ---: | ---: |
+| Java, handwritten | 110.0 | 132.9 | 145.4 |
+| Java, compiled rules | 114.7 | 141.3 | 165.7 |
+| C++, handwritten | 77.1 | 102.1 | 121.8 |
+| C++, compiled rules | 85.7 | 103.2 | 124.7 |
+
+Evaluating all rules of an instrument together is a larger gain than the language is a cost: in separate runs it took 7.3 µs at p50 in Java and 6.1 in C++. The handwritten code evaluates one rule at a time. The [performance results](docs/performance-results.md) have the details, the other versions and what is uncertain, and [Reading the results](#reading-the-results) says what is not included.
+
+## What is built, and what is not
+
+- **Built:** trader rules like the one above, which send limit orders, in Java and C++. A [rule service](#the-rule-service) that keeps order books, VWAP, positions and open orders from messages and runs the rules on them.
+- **Only designed:** the [design](docs/design.md) also describes order checks, routing, allocation and surveillance, and an editor for traders. None of that exists, nor do all the keywords there. The [grammar](src/main/antlr/TradeRulesPerf.g4) is what the language has now.
+- **Not in the rule service:** it cannot change rules during the day, and cannot cancel or amend orders. It connects to no market: another program must send it messages and pass its orders on.
+
+## Getting started
+
+The Java version is tested with JDK 25 and Gradle 9. It uses the [orderbook](https://github.com/FredrikJDahlberg/orderbook) library, which must be in a folder beside this one:
+
+```sh
+git clone https://github.com/FredrikJDahlberg/orderbook.git
+git clone https://github.com/FredrikJDahlberg/traderules.git
+cd traderules
+gradle check                        # builds everything in Java and runs the tests
+```
+
+[The C++ version](#the-c-version) says how to build that one. With it you can try rules of your own on [simulated trading days](#replaying-trading-days).
+
+## Versions compared
 
 The same rules run in six versions:
 
@@ -25,7 +77,7 @@ The Java package is `org.limitless.traderules` and the C++ namespace `org::limit
 
 | Folder | What is in it |
 | --- | --- |
-| `docs/` | The design and the performance results, copied from the shared documents on December 28, 2026. |
+| `docs/` | The design and the performance results. |
 | `src/main/antlr/` | The grammar, which both languages use. |
 | `src/main/sbe/` | The messages of the rule service, for both languages. |
 | `src/main/java/`, `src/main/cpp/` | The engine, the safety limits, the reader, the generated rules, the interpreter that they are checked against, and the rule service. |
@@ -33,8 +85,6 @@ The Java package is `org.limitless.traderules` and the C++ namespace `org::limit
 | `src/test/java/`, `src/test/cpp/` | The tests, which also cover the benchmarks' code. In C++ also the replay of trading days. |
 | `src/wasm/cpp/` | The versions in WebAssembly and their tests. |
 | `build/` | Everything that is built, and the results in `build/results/`. `gradle clean` deletes all of it. |
-
-The project needs the `orderbook` repository in a folder beside this one.
 
 ## Terms
 
@@ -127,6 +177,8 @@ GitHub runs all Java and C++ tests and the checked replays on Linux after every 
 | `NATIVE_SHARED` | As `WASM_SHARED`, but translated to C++, compiled with `clang++ -O3` and loaded into the engine's process. It also writes numbers that all rules of a shape share into the code, and compares them once for all rules when there are at least eight in a row. Nothing isolates its code from the engine. |
 | `NATIVE_BATCHED` | As `WASM_BATCHED`, with the same batches and sorting (`plan.h`), but in generated C++. |
 | `NATIVE_BATCHED_SAMPLED` | As `WASM_BATCHED_SAMPLED`, in generated C++. |
+
+It needs CMake 3.24, Clang and a JDK. On macOS:
 
 ```sh
 brew install antlr antlr4-cpp-runtime

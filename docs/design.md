@@ -2,6 +2,8 @@
 
 Dec 28, 2026 · Fredrik Dahlberg
 
+> **What exists:** only trader rules that send limit orders. Of the keywords below, `in`, `for`, `after`, `unless`, `cancel`, `alert`, `reject`, `filled` and market orders are not built. Nor are order checks, routing, aggregation, allocation, surveillance, definitions, the editor and the server check.
+
 The main design problem is that a trader or other business user can write a rule, check it and know what it will do. traderules uses a fixed structure with named settings for this: it is easy to read and easy to check.
 
 ## Where such languages are used
@@ -255,48 +257,7 @@ The grammar, checks and editor can be the same for both: ANTLR4 generates parser
 
 ## Grammar for a performance test
 
-This ANTLR4 grammar covers only trader rules, the part evaluated on every price tick. Its generated Java parser gave the right result on 17 test rules, 7 valid and 10 invalid, with no ambiguities.
-
-```text
-grammar TradeRulesPerf;
-
-ruleFile    : tradeRule+ EOF ;
-
-tradeRule   : 'rule' STRING '{'
-                  'instruments' ':' INSTRUMENT (',' INSTRUMENT)* ';'
-                  'window' ':' TIME '..' TIME (',' ZONE)? ';'
-                  'when' ':' condition ';'
-                  'then' ':' action ';'
-                  'daily' ':' INT (',' INT 'minutes' 'apart')? ';'
-              '}' ;
-
-condition   : conjunction ('or' conjunction)* ;
-conjunction : term ('and' term)* ;
-term        : 'not' term
-            | '(' condition ')'
-            | comparison ;
-comparison  : operand ('<' | '<=' | '>' | '>=' | '=') operand ;
-
-operand     : level
-            | number CURRENCY
-            | number 'shares' ;
-level       : (number ('%' | 'bps') ('above' | 'below'))? field ;
-field       : 'last' 'price' | 'bid' | 'ask' | 'spread' | 'position'
-            | 'today' '.' ('vwap' | 'volume') ;
-
-action      : ('buy' | 'sell') '{' 'quantity' ':' INT 'shares' ','
-                                   'limit' ':' level '}' ;
-number      : INT | DECIMAL ;
-
-INSTRUMENT  : [A-Z0-9]+ '@' [A-Z0-9]+ ;
-ZONE        : [A-Z] [A-Za-z_]+ '/' [A-Z] [A-Za-z_]+ ;
-CURRENCY    : [A-Z] [A-Z] [A-Z] ;
-TIME        : [0-9] [0-9] ':' [0-9] [0-9] ;
-DECIMAL     : [0-9]+ '.' [0-9]+ ;
-INT         : [0-9]+ ;
-STRING      : '"' ~["\r\n]* '"' ;
-WS          : [ \t\r\n]+ -> skip ;
-```
+The [ANTLR4 grammar](../src/main/antlr/TradeRulesPerf.g4) covers only trader rules, the part evaluated on every price tick. Both versions make their parsers from it, and it is what the language has now.
 
 The type checker, not the grammar, checks units, times, currencies and the spacing that a count above 1 needs. The reader also refuses a spacing of more than a day, and more than 10 brackets and `not`s inside each other. Parsing and type checking do not run per tick, so they are timed separately.
 
