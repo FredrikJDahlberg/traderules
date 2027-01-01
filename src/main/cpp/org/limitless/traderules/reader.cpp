@@ -140,7 +140,7 @@ struct Reader {
         if (r.daily > 1 && minutes < 1) fail(c->INT(0)->getSymbol(), "a daily count above 1 needs a spacing");
         if (minutes > 24 * 60) fail(c->INT(1)->getSymbol(), "the spacing cannot exceed a day");
         r.spacingNanos = minutes * 60'000'000'000LL;
-        auto* a = c->action();
+        auto* a = c->orderAction();
         r.buy = a->start->getText() == "buy";
         r.quantity = integer(a->INT()->getSymbol());
         if (r.quantity < 1) fail(a->INT()->getSymbol(), "quantity must be at least 1 share");

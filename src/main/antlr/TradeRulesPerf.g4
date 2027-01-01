@@ -7,7 +7,7 @@ tradeRule   : 'rule' STRING '{'
                   'instruments' ':' name (',' name)* ';'
                   'window' ':' TIME '..' TIME ';'
                   'when' ':' condition ';'
-                  'then' ':' action ';'
+                  'then' ':' orderAction ';'
                   'daily' ':' INT (',' INT 'minutes' 'apart')? ';'
               '}' ;
 
@@ -26,7 +26,7 @@ field       : 'last' 'price' | 'bid' | 'ask' | 'spread' | 'position'
             | 'open' 'orders'
             | 'today' '.' ('vwap' | 'volume') ;
 
-action      : ('buy' | 'sell') '{' 'quantity' ':' INT 'shares' ','
+orderAction : ('buy' | 'sell') '{' 'quantity' ':' INT 'shares' ','
                                    'limit' ':' level '}' ;
 number      : INT | DECIMAL ;
 

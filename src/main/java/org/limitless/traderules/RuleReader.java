@@ -98,7 +98,7 @@ public final class RuleReader {
         if (daily < 1) throw error(c.INT(0).getSymbol(), "daily must be at least 1");
         if (daily > 1 && minutes < 1) throw error(c.INT(0).getSymbol(), "a daily count above 1 needs a spacing");
         if (minutes > 24 * 60) throw error(c.INT(1).getSymbol(), "the spacing cannot exceed a day");
-        var a = c.action();
+        var a = c.orderAction();
         long quantity = integer(a.INT().getSymbol());
         if (quantity < 1) throw error(a.INT().getSymbol(), "quantity must be at least 1 share");
         Typed limit = level(a.level());
