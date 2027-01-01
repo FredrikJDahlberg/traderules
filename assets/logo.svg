@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="traderules">
+  <circle cx="60" cy="60" r="56" fill="#e0effc"/>
+  <!-- The rule: a price limit -->
+  <path d="M 17 54 h 6 M 33.5 54 h 6 M 50 54 h 6 M 96 54 h 6" fill="none" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
+  <!-- The price, before and after it meets the rule -->
+  <g fill="none" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 26 92 L 42 72 L 55 82 L 76 54" stroke="#818cf8"/>
+    <path d="M 76 54 L 94 30" stroke="#34d399"/>
+  </g>
+  <!-- Where the rule acts -->
+  <circle cx="76" cy="54" r="9.5" fill="#fff" stroke="#334155" stroke-width="7"/>
+</svg>

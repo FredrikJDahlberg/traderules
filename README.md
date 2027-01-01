@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="traderules logo" width="120">
+
 # traderules performance test
 
 Measures how fast trader rules can be evaluated per market data update. The language is described in the [design](docs/design.md), and the measurements are in the [performance results](docs/performance-results.md). The grammar here (`src/main/antlr/TradeRulesPerf.g4`) is its small performance test grammar.
